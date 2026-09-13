@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# CUDA/C++ (phase 2)
+build/
+*.o
+*.obj
+
+# Generated output
+*.png
+*.ppm
+!assets/*.png
+
+# OS/editor
+.DS_Store
+*.swp

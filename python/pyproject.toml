@@ -1,0 +1,16 @@
+[project]
+name = "optics-sim"
+version = "0.0.0"
+description = "Geometric ray tracing + Fourier-optics diffraction for lens/telescope systems"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
