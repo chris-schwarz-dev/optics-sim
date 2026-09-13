@@ -69,32 +69,49 @@ cuda/                    phase 2 placeholder: CUDA/C++ port (not started)
 
 ## How to validate/reproduce
 
-See DESIGN.md section 8 for the full list. Summary:
-- `python/tests/test_diffraction.py`: FFT pipeline vs. the closed-form
-  Airy pattern and Rayleigh criterion for an unobstructed circular
-  aperture, then vs. known obstructed-aperture behavior.
-- `python/tests/test_raytrace.py`: known singlet-lens spherical aberration
-  vs. a textbook example or an equivalent `rayoptics`/`rayopt` run; a
-  parabolic mirror's zero on-axis spherical aberration and its off-axis
-  coma.
-
-Tests are currently skipped stubs (`pytest.mark.skip`) pending
-implementation — see the module docstrings in `python/optics/` for the
-interfaces to fill in.
+All 12 tests pass (see DESIGN.md section 7a for what was actually found
+and adjusted during implementation, including a real mirror-sign bug the
+exact ray tracer caught):
 
 ```sh
 cd python
-pip install -e ".[dev]"
-pytest
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest -v
 ```
+
+- `test_materials.py`: N-BK7's Sellmeier formula reproduces its published
+  nd, and shows normal dispersion (blue index > red index).
+- `test_raytrace.py`: a well-defined paraxial focus emerges from the
+  exact tracer with no paraxial approximation built in; the singlet's
+  marginal ray focuses shorter than its paraxial ray (undercorrected
+  spherical aberration) and blue focuses shorter than red (chromatic
+  aberration); a parabolic mirror shows exactly zero on-axis spherical
+  aberration and growing off-axis coma/astigmatism blur.
+- `test_diffraction.py`: the FFT pipeline matches the closed-form Airy
+  pattern and Rayleigh criterion for an unobstructed aperture, and a
+  central obstruction measurably increases energy in the diffraction
+  rings, vs. the unobstructed case.
+- `test_wavefront.py`: the ray-trace → OPD bridge is zero near-axis and
+  grows monotonically with aperture height, consistent with the
+  spherical aberration direction confirmed directly in test_raytrace.py.
+
+Demo scripts (`python/scripts/`, write PNGs to `assets/`) show this
+end-to-end, not just via test assertions: `spot_diagram.py` (the classic
+spherical-aberration S-curve), `psf_demo.py` (diffraction-limited Airy
+pattern vs. the singlet's real, visibly-broadened aberrated PSF), and
+`newtonian_demo.py` (the obstruction + 4-vane spider's diffraction spikes
+and ring-brightening).
 
 ## Open questions / next steps
 
-- Exact Sellmeier coefficients per glass: pull from refractiveindex.info
-  at implementation time (DESIGN.md section 5).
-- Pupil-function sampling (pixel scale, zero-padding) needs deriving from
-  the sampling theorem for each wavelength/aperture/focal-length
-  combination (DESIGN.md section 5).
-- Implement `surfaces.py` → `raytrace.py` → validate on the singlet lens
-  before moving on to `wavefront.py`/`diffraction.py`.
+- `achromatic_doublet` is still unimplemented — needs a second (flint)
+  glass's verified Sellmeier coefficients in `data/glass_catalog/`.
+- `wavefront.py`'s OPD uses a flat reference plane, not a true reference
+  sphere — fine for the slow (f/5), on-axis cases validated here; revisit
+  before trusting it quantitatively for fast or off-axis systems.
+- Off-axis (2D, non-rotationally-symmetric) OPD maps — needed for a real
+  coma/astigmatism-aware PSF — aren't implemented; only the on-axis
+  radially-symmetric case is.
+- A physically-folded Newtonian secondary needs tilt/decenter support in
+  `surfaces.py`, which v1 doesn't have (DESIGN.md section 7a / `systems.py`).
 - CUDA port (`cuda/`) is phase 2, not started.

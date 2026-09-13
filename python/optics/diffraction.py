@@ -1,48 +1,151 @@
 """Fourier optics: pupil function -> point-spread function (PSF) -> MTF.
 
-Scalar diffraction theory (Fraunhofer / single-FFT far-field form) — see
+Scalar diffraction theory (Fraunhofer / single-FFT far-field form) -- see
 DESIGN.md section 4 for the explicit "no vectorial diffraction, no
 polarization" limitation this implies.
 
 Pipeline: aperture + obstruction mask (supports a Newtonian's secondary
-mirror and spider vanes) x exp(i*k*OPD) -> pupil function -> FFT -> PSF
--> |FFT(PSF)| -> MTF. Sampling (pixel scale, zero-padding factor) must
-satisfy the Fourier-optics sampling theorem for the given
-wavelength/aperture/focal-length combination (Goodman, Introduction to
-Fourier Optics, ch. 5) -- see DESIGN.md section 5, not fixed yet.
+mirror and spider vanes) x exp(2j*pi*opd_waves) -> pupil function -> FFT
+-> PSF -> |FFT(PSF)| -> MTF.
+
+Pupil-to-image sampling (resolves the open item noted in DESIGN.md section
+5): for an N x N pupil array at physical pixel pitch dx_pupil, zero-padded
+to M x M before the FFT, the standard single-FFT Fraunhofer/Fourier-optics
+sampling relation (Goodman, Introduction to Fourier Optics, ch. 5) gives
+the image-plane pixel pitch:
+
+    dx_image = (wavelength * focal_length) / (M * dx_pupil)
+
+i.e. more padding (larger M) buys finer image-plane sampling of the same
+underlying diffraction pattern -- this is what pad_factor controls below.
 """
+
+import math
+
+import numpy as np
+from scipy.special import j1
 
 
 def circular_aperture_mask(shape, radius_px: float, obstruction_ratio: float = 0.0):
-    """Binary (or antialiased) aperture mask, optionally with a central
-    circular obstruction (secondary mirror)."""
-    raise NotImplementedError
+    """Binary aperture mask, optionally with a central circular obstruction
+    (secondary mirror), radius obstruction_ratio * radius_px."""
+    ny, nx = shape
+    y, x = np.indices(shape).astype(float)
+    cy, cx = (ny - 1) / 2.0, (nx - 1) / 2.0
+    r = np.sqrt((y - cy) ** 2 + (x - cx) ** 2)
+    mask = (r <= radius_px).astype(float)
+    if obstruction_ratio > 0:
+        mask *= (r >= obstruction_ratio * radius_px).astype(float)
+    return mask
 
 
 def spider_vane_mask(shape, n_vanes: int, vane_width_px: float):
-    """Mask for spider-vane supports (produces the classic diffraction
-    spikes when combined with circular_aperture_mask)."""
-    raise NotImplementedError
+    """Straight opaque vanes of given width, all passing through the exact
+    center, evenly spaced by pi/n_vanes radians (n_vanes=4 gives the
+    classic 2-perpendicular-line "+" cross of a typical Newtonian spider).
+
+    Simplification: models vanes as idealized lines through the exact
+    center rather than a real spider's off-center attachment geometry --
+    enough to produce the characteristic diffraction spikes, not a
+    mechanically accurate spider model.
+    """
+    ny, nx = shape
+    y, x = np.indices(shape).astype(float)
+    cy, cx = (ny - 1) / 2.0, (nx - 1) / 2.0
+    dy, dx = y - cy, x - cx
+    mask = np.ones(shape)
+    for i in range(n_vanes):
+        theta = i * math.pi / n_vanes
+        dist = np.abs(dx * math.sin(theta) - dy * math.cos(theta))
+        mask *= (dist >= vane_width_px / 2.0).astype(float)
+    return mask
 
 
-def pupil_function(aperture_mask, opd_waves) -> "numpy.ndarray":
+def pupil_function(aperture_mask, opd_waves):
     """Complex pupil function P = aperture_mask * exp(2j*pi*opd_waves)."""
-    raise NotImplementedError
+    return aperture_mask * np.exp(2j * np.pi * opd_waves)
 
 
-def psf_from_pupil(pupil, pad_factor: int = 4) -> "numpy.ndarray":
-    """Point-spread function via FFT of the (zero-padded) pupil function."""
-    raise NotImplementedError
+def image_plane_pixel_scale(dx_pupil_mm: float, wavelength_um: float,
+                             focal_length_mm: float, padded_size: int) -> float:
+    """Image-plane pixel pitch (mm) for a padded_size x padded_size FFT of
+    a pupil sampled at dx_pupil_mm -- see module docstring for the
+    formula's derivation/reference."""
+    wavelength_mm = wavelength_um * 1e-3
+    return (wavelength_mm * focal_length_mm) / (padded_size * dx_pupil_mm)
 
 
-def mtf_from_psf(psf) -> "numpy.ndarray":
+def psf_from_pupil(pupil, pad_factor: int = 4):
+    """Point-spread function via FFT of the zero-padded pupil function.
+    Returns the PSF array, normalized to unit total energy (sum = 1) --
+    the standard convention for comparing energy distribution between
+    obstructed/unobstructed apertures."""
+    ny, nx = pupil.shape
+    py, px = ny * pad_factor, nx * pad_factor
+    padded = np.zeros((py, px), dtype=complex)
+    oy, ox = (py - ny) // 2, (px - nx) // 2
+    padded[oy:oy + ny, ox:ox + nx] = pupil
+    field = np.fft.fftshift(np.fft.fft2(np.fft.ifftshift(padded)))
+    psf = np.abs(field) ** 2
+    psf /= psf.sum()
+    return psf
+
+
+def mtf_from_psf(psf):
     """Modulation transfer function: normalized magnitude of FFT(PSF)."""
-    raise NotImplementedError
+    otf = np.fft.fftshift(np.fft.fft2(np.fft.ifftshift(psf)))
+    mtf = np.abs(otf)
+    mtf /= mtf.max()
+    return mtf
 
 
-def airy_pattern_reference(shape, wavelength_um: float, aperture_radius_mm: float,
+def airy_pattern_reference(radii_mm, wavelength_um: float, aperture_radius_mm: float,
                             focal_length_mm: float):
-    """Closed-form Airy pattern for validation (DESIGN.md section 8) --
-    intensity I(theta) = I0 * [2*J1(x)/x]^2, x = k*a*sin(theta). Computed
-    independently of the FFT pipeline so it can serve as ground truth."""
-    raise NotImplementedError
+    """Closed-form Airy pattern intensity at the given image-plane radii
+    (mm from the center), for validation (DESIGN.md section 8):
+
+        I(theta) = I0 * [2*J1(x)/x]^2,  x = k*a*sin(theta)
+
+    with k=2*pi/wavelength, a=aperture_radius_mm, and sin(theta) ~=
+    radius_mm/focal_length_mm (small-angle image-plane geometry -- valid
+    here since this is the reference to check the FFT pipeline against,
+    not a claim about ray angles inside the optical system). Normalized
+    so I(0) = 1 (peak), matching how the FFT-based PSF is typically
+    renormalized for shape comparison (not the psf_from_pupil energy
+    normalization, which sums to 1 instead -- callers compare shapes, not
+    raw amplitudes, across the two).
+    """
+    wavelength_mm = wavelength_um * 1e-3
+    k = 2 * math.pi / wavelength_mm
+    radii_mm = np.asarray(radii_mm, dtype=float)
+    sin_theta = radii_mm / focal_length_mm
+    x = k * aperture_radius_mm * sin_theta
+    with np.errstate(divide="ignore", invalid="ignore"):
+        amp = np.where(np.abs(x) < 1e-9, 1.0, 2.0 * j1(x) / x)
+    return amp ** 2
+
+
+def first_airy_dark_ring_radius_mm(wavelength_um: float, aperture_radius_mm: float,
+                                    focal_length_mm: float) -> float:
+    """Radius of the first dark ring: sin(theta) = 1.22*wavelength/D (D =
+    2*aperture_radius_mm), the Rayleigh-criterion radius, in image-plane mm."""
+    wavelength_mm = wavelength_um * 1e-3
+    diameter_mm = 2.0 * aperture_radius_mm
+    sin_theta = 1.22 * wavelength_mm / diameter_mm
+    return sin_theta * focal_length_mm
+
+
+def radial_profile(image, center=None):
+    """Azimuthally-averaged radial profile of a 2D array: returns
+    (radii_px, mean_value_at_radius), radii in pixels from center."""
+    ny, nx = image.shape
+    if center is None:
+        center = ((ny - 1) / 2.0, (nx - 1) / 2.0)
+    y, x = np.indices(image.shape).astype(float)
+    r = np.sqrt((y - center[0]) ** 2 + (x - center[1]) ** 2)
+    r_int = r.astype(int)
+    max_r = r_int.max()
+    sums = np.bincount(r_int.ravel(), weights=image.ravel(), minlength=max_r + 1)
+    counts = np.bincount(r_int.ravel(), minlength=max_r + 1)
+    profile = sums / np.maximum(counts, 1)
+    return np.arange(max_r + 1), profile

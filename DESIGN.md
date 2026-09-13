@@ -150,6 +150,48 @@ navier-stokes (`cpu/` reference before the GPU build):
   kernel and FFT-based propagation to CUDA/C++, reusing patterns from
   black_hole (per-ray kernel launch) and cuFFT for propagation.
 
+## 7a. Implementation status (v1 core: done)
+
+All of section 8's validation targets pass (`python/tests/`, 12 tests).
+Notable things found during implementation rather than assumed correct
+up front:
+
+- **A real sign bug**, not a test artifact: `newtonian_telescope`
+  initially used the same radius sign convention as a lens's first
+  surface (positive R, convex toward -z / toward the incoming beam).
+  For a *mirror* facing the incoming beam, the correct shape is concave
+  toward -z, i.e. the opposite sign under this module's convention. The
+  exact ray tracer caught this immediately (rays converged behind the
+  mirror, on its far/convex side, instead of in front of it) — exactly
+  the kind of error exact ray tracing is supposed to catch and a
+  paraxial-only treatment would not have surfaced. Fixed in
+  `systems.py`; see its docstring.
+- **wavefront.py's reference "sphere" is actually a flat plane** at the
+  paraxial focus, not a true sphere centered on the exit pupil — a
+  deliberate v1 simplification (documented in wavefront.py), valid for
+  the slow (f/5), on-axis, rotationally-symmetric cases validated here.
+  Revisit before trusting OPD quantitatively for fast or off-axis systems.
+- The 2D pupil OPD map is built by **revolving the 1D on-axis radial
+  profile** — correct only because on-axis aberrations in a rotationally
+  symmetric system are themselves rotationally symmetric (pure spherical
+  + defocus, no coma/astigmatism on-axis). Off-axis OPD maps would need
+  genuine 2D (meridional + sagittal) ray fans, not attempted.
+- The Airy-pattern shape-matching test's tolerance (6%, not tighter) is
+  explained by a confirmed *discretization* artifact (radial-profile
+  binning bias near the steep part of the curve, shown to shrink as
+  resolution increases) — not a physics error. See
+  `python/tests/test_diffraction.py` for the measured numbers at
+  different resolutions.
+- End-to-end demos (`python/scripts/`) produce visually sane results:
+  the singlet's aberrated PSF is visibly broader than the diffraction-
+  limited case, its spot diagram shows the textbook S-curve signature of
+  spherical aberration, and the Newtonian's obstructed+spider pupil
+  produces the expected 4-point diffraction spikes and ring-brightening.
+
+Not yet done: `achromatic_doublet` (needs a second glass's verified
+Sellmeier coefficients), a true reference-sphere OPD calculation, and the
+CUDA port (`cuda/`, phase 2).
+
 ## 8. Validation targets
 
 - **Diffraction-limited circular aperture → Airy pattern.** Closed-form:
