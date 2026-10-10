@@ -28,8 +28,14 @@ an aperture stop anywhere in the system (iterative ray aiming); the full
 ray-trace → diffraction pipeline, plus near-field / Fresnel / through-focus
 propagation (angular spectrum).
 
-Not supported (DESIGN.md sections 4 and 10): freeform surfaces and an eye
-model (so no progressive lenses yet), non-sequential stray-light tracing, vectorial /
+Spectacle lenses: freeform (polynomial / gridded-sag) surfaces, a simplified
+progressive-addition surface, and as-worn sphere/cylinder maps over gaze
+direction (`ophthalmic.py`). The eye is modeled geometrically (pupil, center of
+rotation), not optically.
+
+Not supported (DESIGN.md sections 4 and 10): an optical eye model (retina,
+accommodation), optimized/commercial progressive designs, freeform surfaces on
+the GPU, non-sequential stray-light tracing, vectorial /
 polarization effects, coatings, tolerancing beyond explicit tilt/decenter.
 Obstructions (a Newtonian's secondary shadow, spider vanes) are pupil masks,
 not traced shadows. This targets specific validated cases, not CAD-grade
@@ -41,11 +47,12 @@ robustness.
 DESIGN.md                research, scope, architecture, validation, roadmap
 python/
   optics/
-    surfaces.py           conic/plane surfaces, tilt, decenter, elliptical apertures (vectorized)
+    surfaces.py           conic/plane + freeform (polynomial, gridded) surfaces, tilt, decenter (vectorized)
     materials.py          glass dispersion (Sellmeier)
     raytrace.py           sequential 3D tracer (Snell's law, vectorized over rays)
     wavefront.py          OPD on a true reference sphere, 2D, any field angle
     diffraction.py        pupil function -> FFT -> PSF / MTF, masks, analytic references
+    ophthalmic.py         as-worn lens power over gaze, progressive surface/lens builder
     propagation.py        angular-spectrum propagation (near/far field), through-focus PSF
     systems.py            singlet, achromatic doublet, folded Newtonian
     gpu.py                CuPy/NVRTC GPU tracer, cuFFT PSF, native exchange format
@@ -78,14 +85,14 @@ assets/                  demo output images
 ```sh
 cd python
 python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"    # Linux/macOS: .venv/bin/pip
-.venv/Scripts/python -m pytest -v                                   # 57 tests
+.venv/Scripts/python -m pytest -v                                   # 67 tests
 # optional extras: GPU tests / benchmark, live rayoptics cross-check
 .venv/Scripts/pip install "cupy-cuda12x[ctk]" rayoptics
 ```
 
 Tests skip cleanly when their optional toolchain is missing (g++ for the C++
 build, CuPy + a CUDA device for the GPU tests, rayoptics for the live
-cross-check). All 57 ran (none skipped) on the development machine
+cross-check). All 67 ran (none skipped) on the development machine
 (RTX 3050 Ti, g++ 13.2 via MSYS2).
 
 | Test file | What it validates against |
@@ -98,12 +105,13 @@ cross-check). All 57 ran (none skipped) on the development machine
 | `test_tilt_decenter.py` | 45° flat folds the beam; mirror tilt deviates 2α; decenter = pure translation; tilt breaks y- but preserves x-symmetry; folded Newtonian focus/chief ray; fold leaves aberrations unchanged; secondary vignettes at large field |
 | `test_propagation.py` | angular spectrum vs. Gaussian-beam w(z), Fresnel zones behind a circular aperture, Poisson spot, exact Talbot distance, energy conservation; through-focus axial intensity vs. sinc²(u/4) |
 | `test_stop_finite.py` | aiming hits stop points to 1e-7 mm; on-axis aberration independent of stop position, off-axis not; finite-object image distance vs. `rayoptics`; Newton's x' = f²/x limit; spherical mirror images its center of curvature with zero aberration |
+| `test_ophthalmic.py` | freeform = conics to 1e-12; polynomial gradients; progressive surface power profile and **Minkwitz astigmatism** (2\|c'(y)x\|); central as-worn power = paraxial 1/(BFL−d); **oblique and finite-distance power vs. Coddington's equations** (4e-4 D at 30°); mirror symmetry; addition and unwanted astigmatism of the progressive vs. a spherical reference |
 | `test_diffraction.py` | Airy pattern, Rayleigh criterion, obstruction moves energy into rings |
 | `test_mtf.py` | MTF(0)=1, **analytic circular-aperture MTF** to 0.02, cutoff 1/(λF#), obstruction lowers mid-frequency contrast, singlet vs doublet, coma splits the two axes |
 | `test_gpu_port.py` | C++ and CUDA (double) tracers = NumPy to 1e-9 on 5 systems; float32 close; cuFFT PSF = NumPy PSF |
 
 Demos (`python/scripts/`, write PNGs to `assets/`): `spot_diagram.py`,
-`propagation_demo.py` (Fresnel → Fraunhofer, through-focus), `psf_demo.py` (singlet PSF vs Airy), `newtonian_demo.py` (rings, spider
+`progressive_demo.py` (as-worn sphere/astigmatism maps of a +3.0/+2.0 D progressive), `propagation_demo.py` (Fresnel → Fraunhofer, through-focus), `psf_demo.py` (singlet PSF vs Airy), `newtonian_demo.py` (rings, spider
 spikes, coma through the folded path), `mtf_demo.py`, `chromatic_demo.py`
 (singlet vs doublet ray fans), `gpu_benchmark.py` (~12× over NumPy on 2M
 rays, ~16× for the 2048² FFT, on the dev laptop GPU).
@@ -112,15 +120,18 @@ rays, ~16× for the 2048² FFT, on the dev laptop GPU).
 
 Full discussion in DESIGN.md section 10. Done since the first roadmap:
 angular-spectrum propagation, aperture stop with ray aiming, finite object
-distance. In rough priority order now:
+distance, freeform surfaces, as-worn power maps for progressive lenses. Next:
 
-1. **Freeform surfaces + eye model + power/astigmatism maps** — the path to
-   evaluating progressive lenses (Gleitsichtbrillen). The stop (eye pupil) and
-   finite-conjugate (reading distance) prerequisites now exist.
-2. Aspheric polynomial terms (Schmidt plate, aspheric lenses), traced baffles
+1. **Optical eye model** (Navarro / Liou-Brennan, accommodation) behind the
+   lens: retinal PSF per gaze direction and a through-the-lens vision
+   simulation; astigmatism-axis (TABO) convention and torsion.
+2. **Progressive design, not just evaluation**: an optimizer on the freeform
+   sag (balance unwanted astigmatism vs. corridor length/width) using the fast
+   forward model; compare against commercial-style target maps.
+3. Aspheric polynomial terms (Schmidt plate, aspheric lenses), traced baffles
    instead of pupil masks, polychromatic PSF/MTF, afocal output for eyepieces.
-3. Hybrid ray -> wave propagation to a near plane (feeding the traced wavefront
+4. Hybrid ray -> wave propagation to a near plane (feeding the traced wavefront
    to `angular_spectrum`), e.g. dust/baffle shadows near the focus.
-4. Port wavefront assembly to the GPU only if it becomes the bottleneck;
-   build `optics_trace.cu` with nvcc (not possible on the dev machine, which
-   has no nvcc/MSVC — the same source runs through NVRTC instead).
+5. Freeform surfaces in the GPU kernel; build `optics_trace.cu` with nvcc
+   (not possible on the dev machine, which has no nvcc/MSVC — the same source
+   runs through NVRTC instead).

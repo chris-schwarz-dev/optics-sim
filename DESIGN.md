@@ -228,6 +228,34 @@ non-sequential, vectorial) -- all deliberately outside the current scope.
 - The GPU kernel gained the pass-through kind (stop surfaces), covered by
   the GPU port tests.
 
+### Third extension round (2026-10-10): freeform surfaces, as-worn power
+
+- **Freeform surfaces** (`surfaces.SagSurface`, `PolynomialSurface`,
+  `GridSurface`): vectorized Newton intersection on the ray parameter; they
+  reproduce spheres/parabolas to ~1e-12. Not in the GPU kernel.
+- **`ophthalmic.local_power`**: rotates the lens about the eye's center of
+  rotation (equivalent to rotating the eye), aims rays through a 1.5 mm
+  pupil patch, and fits the wavefront curvature matrix from the ray directions
+  at the pupil. Validated against two independent references: the paraxial
+  pupil-plane vergence 1/(BFL - d) at primary gaze, and **Coddington's
+  equations** along the chief ray at 10-30 degrees gaze and at a finite object
+  distance -- agreement 1e-4 to 4e-4 D. Two bugs found on the way: the first
+  Jacobian fit ignored that the lens deflects the chief ray, so the pupil
+  plane is oblique to the wavefront (fixed by projecting onto the plane
+  perpendicular to the chief ray; the error was 0.05 D tangential at 30 degrees).
+- **Progressive surface** (`progressive_surface`, `progressive_lens`): a
+  simplified construction sag = Z(y) + c(y) x^2 / 2 with a quintic power
+  profile. Along the meridian it is umbilic; laterally it has exactly the
+  Minkwitz astigmatism 2|c'(y) x|, which a test checks against finite-difference
+  Hessians. The back surface radius is solved by the ray tracer for the
+  requested distance power. The as-worn maps (assets/progressive_lens_maps.png)
+  show the characteristic hourglass: clean corridor, astigmatism lobes
+  beside the progression zone, ~+2 D addition (plus vertex-distance and
+  oblique effects) in the near zone. **This is an evaluation tool and a
+  teaching surface, not an optimized commercial design**: its peak unwanted
+  astigmatism (~7 D at the periphery) is far worse than a real product's,
+  because nothing balances it.
+
 ## 7b. Phase 2: native / CUDA port (done for the ray tracer and the FFT)
 
 `cuda/optics_trace.h` is one C++ source compiled three ways: as host code
@@ -288,7 +316,7 @@ telescopes? near field vs far field? separate kinds of simulation?
 | Other telescopes: refractor yes; Cassegrain (conic secondary, `ConicSurface` exists) nearly; Schmidt-Cassegrain, Maksutov | partial | aspheric polynomial terms (Schmidt plate), meniscus elements are fine; traced (not masked) baffles |
 | Eyepieces / afocal systems | no | stop placement away from surface 1, afocal (angular) wavefront output, finite-field pupil sampling |
 | Camera lenses (multi-element, stop inside) | mostly (stop + ray aiming, finite conjugates exist) | field sampling grids, polychromatic PSF/MTF |
-| **Progressive lenses (Gleitsichtbrillen)** | foundation only | see 10.2 |
+| **Progressive lenses (Gleitsichtbrillen)** | evaluation of a given freeform surface: as-worn sphere/cylinder maps (`ophthalmic.py`) | optical eye model + retinal PSF, torsion/TABO axis, design optimization (10.2 items 3-4) |
 | Near-field / Fresnel / Talbot / beam propagation | yes (`propagation.py`, added 2026-10-10) | hybrid ray-wavefront -> near plane hand-off (see 10.3) |
 | Stray light, ghosts | no | non-sequential engine (different algorithm) |
 | Polarization, coatings, vectorial high-NA | no | deliberately out of scope (section 4) |

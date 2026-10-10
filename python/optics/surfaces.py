@@ -76,6 +76,7 @@ class Surface:
     tilt_x: float = field(default=0.0, kw_only=True)
     tilt_y: float = field(default=0.0, kw_only=True)
     aperture_aspect: float = field(default=1.0, kw_only=True)
+    rotation_override: object = field(default=None, kw_only=True)   # (3, 3) local->global matrix, replaces tilts
 
     # curvature c = 1/R and conic constant k; subclasses override.
     def _c_k(self):
@@ -87,7 +88,14 @@ class Surface:
 
     @property
     def rotation(self) -> np.ndarray:
+        if self.rotation_override is not None:
+            return np.asarray(self.rotation_override, dtype=float)
         return rotation_matrix(self.tilt_x, self.tilt_y)
+
+    def _local_intersect(self, lo, ld):
+        """Intersection in the surface frame; conic family by default."""
+        c, k = self._c_k()
+        return _conic_intersect_local(lo, ld, c, k, self.semi_diameter, self.aperture_aspect)
 
     def intersect(self, origins, directions):
         """Vectorized ray-surface intersection in global coordinates.
@@ -103,8 +111,7 @@ class Surface:
         rot = self.rotation
         lo = (o - self.vertex) @ rot          # R^T applied to row vectors
         ld = d @ rot
-        c, k = self._c_k()
-        t, lp, ln = _conic_intersect_local(lo, ld, c, k, self.semi_diameter, self.aperture_aspect)
+        t, lp, ln = self._local_intersect(lo, ld)
         points = lp @ rot.T + self.vertex
         normals = ln @ rot.T
         return t, points, normals
@@ -215,3 +222,114 @@ class ConicSurface(Surface):
 @dataclass
 class PlaneSurface(Surface):
     """Flat surface (e.g. a Newtonian's flat secondary, or a stop/aperture plane)."""
+
+
+# --- freeform (sag-defined) surfaces ---------------------------------------
+
+@dataclass
+class SagSurface(Surface):
+    """Surface defined by an explicit sag z = sag(x, y) in its local frame
+    (vertex at the origin, +z toward the image side). Subclasses supply
+    `sag` and `sag_gradient`; the ray intersection is a vectorized Newton
+    iteration on the ray parameter t for F(t) = z(t) - sag(x(t), y(t)) = 0,
+    started on the vertex plane. Meant for smooth, gently sloped freeform
+    surfaces (progressive lens surfaces, aspheres) where the sag is a single-
+    valued function over the aperture; rays that do not converge count as
+    misses.
+
+    Normals are (sag_x, sag_y, -1) normalized -- the same orientation the
+    conic surfaces return. Not available in the CUDA/C++ port (the table
+    format covers conics and planes only)."""
+
+    newton_iterations: int = field(default=30, kw_only=True)
+    newton_tolerance: float = field(default=1e-11, kw_only=True)
+
+    def sag(self, x, y):
+        raise NotImplementedError
+
+    def sag_gradient(self, x, y):
+        """Returns (dsag/dx, dsag/dy)."""
+        raise NotImplementedError
+
+    def _local_intersect(self, lo, ld):
+        n = lo.shape[0]
+        ox, oy, oz = lo[:, 0], lo[:, 1], lo[:, 2]
+        dx, dy, dz = ld[:, 0], ld[:, 1], ld[:, 2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = -oz / dz
+            converged = np.zeros(n, dtype=bool)
+            for _ in range(self.newton_iterations):
+                x, y, z = ox + t * dx, oy + t * dy, oz + t * dz
+                f = z - self.sag(x, y)
+                zx, zy = self.sag_gradient(x, y)
+                fp = dz - zx * dx - zy * dy
+                converged = np.abs(f) < self.newton_tolerance
+                if converged.all():
+                    break
+                t = np.where(converged, t, t - f / fp)
+            x, y, z = ox + t * dx, oy + t * dy, oz + t * dz
+            converged = np.abs(z - self.sag(x, y)) < 10 * self.newton_tolerance
+            hit = converged & np.isfinite(t) & (t > _EPS_T) & _in_aperture(x, y, self.semi_diameter,
+                                                                          self.aperture_aspect)
+        zx, zy = self.sag_gradient(x, y)
+        inv = 1.0 / np.sqrt(zx * zx + zy * zy + 1.0)
+        t_out = np.where(hit, t, np.nan)
+        pts = np.where(hit[:, None], np.stack([x, y, z], axis=1), np.nan)
+        nrm = np.where(hit[:, None], np.stack([zx * inv, zy * inv, -inv], axis=1), np.nan)
+        return t_out, pts, nrm
+
+
+@dataclass
+class PolynomialSurface(SagSurface):
+    """Conic base plus an XY polynomial:
+    sag = c r^2 / (1 + sqrt(1 - (1 + k) c^2 r^2)) + sum a_ij x^i y^j.
+
+    radius = 0 means a flat base; `coefficients` maps (i, j) -> a_ij (mm^(1-i-j))."""
+
+    radius: float = 0.0
+    conic_constant: float = 0.0
+    coefficients: dict = field(default_factory=dict)
+
+    def sag(self, x, y):
+        c = 1.0 / self.radius if self.radius else 0.0
+        r2 = x * x + y * y
+        root = np.sqrt(np.maximum(1.0 - (1.0 + self.conic_constant) * c * c * r2, 0.0))
+        z = c * r2 / (1.0 + root)
+        for (i, j), a in self.coefficients.items():
+            z = z + a * x ** i * y ** j
+        return z
+
+    def sag_gradient(self, x, y):
+        c = 1.0 / self.radius if self.radius else 0.0
+        r2 = x * x + y * y
+        root = np.sqrt(np.maximum(1.0 - (1.0 + self.conic_constant) * c * c * r2, 1e-12))
+        zx, zy = c * x / root, c * y / root
+        for (i, j), a in self.coefficients.items():
+            if i:
+                zx = zx + a * i * x ** (i - 1) * y ** j
+            if j:
+                zy = zy + a * j * x ** i * y ** (j - 1)
+        return zx, zy
+
+
+@dataclass
+class GridSurface(SagSurface):
+    """Sag given on a rectangular grid (z[iy, ix] at (x[ix], y[iy])),
+    interpolated with a bicubic spline -- the usual way a progressive or
+    freeform lens surface is specified. The grid must cover the clear
+    aperture (the spline clamps outside it)."""
+
+    x_grid: object = None
+    y_grid: object = None
+    z_grid: object = None
+
+    def __post_init__(self):
+        from scipy.interpolate import RectBivariateSpline
+        self._spline = RectBivariateSpline(np.asarray(self.x_grid, float), np.asarray(self.y_grid, float),
+                                           np.asarray(self.z_grid, float).T, kx=3, ky=3, s=0)
+
+    def sag(self, x, y):
+        return self._spline.ev(x, y)
+
+    def sag_gradient(self, x, y):
+        return self._spline.ev(x, y, dx=1), self._spline.ev(x, y, dy=1)

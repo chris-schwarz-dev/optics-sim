@@ -195,7 +195,7 @@ def _aim_through_stop(system, wavelength_um, xy, direction, object_point, iterat
 
     for _ in range(iterations):
         f0 = stop_hit(p) - target
-        if np.nanmax(np.abs(f0)) < tol:
+        if not np.isfinite(f0).any() or np.nanmax(np.abs(f0)) < tol:
             break
         jx = (stop_hit(p + [step, 0.0]) - target - f0) / step
         jy = (stop_hit(p + [0.0, step]) - target - f0) / step
