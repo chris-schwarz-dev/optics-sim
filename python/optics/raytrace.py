@@ -88,21 +88,30 @@ class SurfaceElement:
     reflective=True: law of reflection (mirror); material_after is ignored.
     reflective=False: refraction into material_after (a constant index or
     a materials.SellmeierGlass).
+    passthrough=True: the ray is only tested against the surface's clear
+    aperture and otherwise continues unchanged -- used for aperture stops.
     """
 
     surface: object
     reflective: bool = False
     material_after: object = 1.0
+    passthrough: bool = False
 
 
 @dataclass
 class OpticalSystem:
     """A sequential list of surfaces, entrance to exit, plus the medium
     (usually air, index 1.0) the system is immersed in before the first
-    surface."""
+    surface.
+
+    stop_index: index in `elements` of the aperture stop (a passthrough
+    element, or any surface whose clear aperture is the stop); None means the
+    first surface's aperture is the entrance pupil (the original convention).
+    """
 
     elements: list = field(default_factory=list)
     initial_medium: object = 1.0
+    stop_index: int = None
 
 
 @dataclass
@@ -169,7 +178,10 @@ def trace_bundle(origins, directions, wavelength_um: float, system: OpticalSyste
         points[i + 1] = np.where(alive[:, None], hit, np.nan)
         normal = np.where(alive[:, None], normal, dummy_normal)
 
-        if elem.reflective:
+        if elem.passthrough:
+            new_dirs = dirs
+            new_idx = idx
+        elif elem.reflective:
             new_dirs = reflect(dirs, normal)
             new_idx = idx
         else:

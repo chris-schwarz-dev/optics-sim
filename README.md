@@ -23,13 +23,13 @@ the GPU (CUDA kernel, cuFFT).
 
 Rotationally-symmetric prescriptions (spheres/parabolas/conics/planes) with
 optional per-surface tilt and decenter; exact 3D (skew) rays; multi-wavelength
-dispersion; collimated (object-at-infinity) illumination at any field angle;
-the full ray-trace → diffraction pipeline.
+dispersion; point objects at infinity or at finite distance, any field angle;
+an aperture stop anywhere in the system (iterative ray aiming); the full
+ray-trace → diffraction pipeline, plus near-field / Fresnel / through-focus
+propagation (angular spectrum).
 
-Not supported (DESIGN.md sections 4 and 10): freeform surfaces (so no
-progressive lenses yet), finite object distance and an eye/stop away from the
-first surface, near-field (Fresnel) propagation — only the focal-plane,
-far-field PSF is computed —, non-sequential stray-light tracing, vectorial /
+Not supported (DESIGN.md sections 4 and 10): freeform surfaces and an eye
+model (so no progressive lenses yet), non-sequential stray-light tracing, vectorial /
 polarization effects, coatings, tolerancing beyond explicit tilt/decenter.
 Obstructions (a Newtonian's secondary shadow, spider vanes) are pupil masks,
 not traced shadows. This targets specific validated cases, not CAD-grade
@@ -46,6 +46,7 @@ python/
     raytrace.py           sequential 3D tracer (Snell's law, vectorized over rays)
     wavefront.py          OPD on a true reference sphere, 2D, any field angle
     diffraction.py        pupil function -> FFT -> PSF / MTF, masks, analytic references
+    propagation.py        angular-spectrum propagation (near/far field), through-focus PSF
     systems.py            singlet, achromatic doublet, folded Newtonian
     gpu.py                CuPy/NVRTC GPU tracer, cuFFT PSF, native exchange format
   tests/                  43 validation tests
@@ -77,14 +78,14 @@ assets/                  demo output images
 ```sh
 cd python
 python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"    # Linux/macOS: .venv/bin/pip
-.venv/Scripts/python -m pytest -v                                   # 43 tests
+.venv/Scripts/python -m pytest -v                                   # 57 tests
 # optional extras: GPU tests / benchmark, live rayoptics cross-check
 .venv/Scripts/pip install "cupy-cuda12x[ctk]" rayoptics
 ```
 
 Tests skip cleanly when their optional toolchain is missing (g++ for the C++
 build, CuPy + a CUDA device for the GPU tests, rayoptics for the live
-cross-check). All 43 ran (none skipped) on the development machine
+cross-check). All 57 ran (none skipped) on the development machine
 (RTX 3050 Ti, g++ 13.2 via MSYS2).
 
 | Test file | What it validates against |
@@ -95,29 +96,31 @@ cross-check). All 43 ran (none skipped) on the development machine
 | `test_doublet.py` | traced EFL = requested f; F–C focal shift ≥20× smaller than the singlet; diffraction-limited at f/10 |
 | `test_wavefront.py` | zero on-axis parabola OPD; image NA = 1/(2F#); **Seidel coma 3θ/(16N²)·f**; FFT PSF centroid = geometric ray centroid; reference-radius insensitivity; pupil area |
 | `test_tilt_decenter.py` | 45° flat folds the beam; mirror tilt deviates 2α; decenter = pure translation; tilt breaks y- but preserves x-symmetry; folded Newtonian focus/chief ray; fold leaves aberrations unchanged; secondary vignettes at large field |
+| `test_propagation.py` | angular spectrum vs. Gaussian-beam w(z), Fresnel zones behind a circular aperture, Poisson spot, exact Talbot distance, energy conservation; through-focus axial intensity vs. sinc²(u/4) |
+| `test_stop_finite.py` | aiming hits stop points to 1e-7 mm; on-axis aberration independent of stop position, off-axis not; finite-object image distance vs. `rayoptics`; Newton's x' = f²/x limit; spherical mirror images its center of curvature with zero aberration |
 | `test_diffraction.py` | Airy pattern, Rayleigh criterion, obstruction moves energy into rings |
 | `test_mtf.py` | MTF(0)=1, **analytic circular-aperture MTF** to 0.02, cutoff 1/(λF#), obstruction lowers mid-frequency contrast, singlet vs doublet, coma splits the two axes |
 | `test_gpu_port.py` | C++ and CUDA (double) tracers = NumPy to 1e-9 on 5 systems; float32 close; cuFFT PSF = NumPy PSF |
 
 Demos (`python/scripts/`, write PNGs to `assets/`): `spot_diagram.py`,
-`psf_demo.py` (singlet PSF vs Airy), `newtonian_demo.py` (rings, spider
+`propagation_demo.py` (Fresnel → Fraunhofer, through-focus), `psf_demo.py` (singlet PSF vs Airy), `newtonian_demo.py` (rings, spider
 spikes, coma through the folded path), `mtf_demo.py`, `chromatic_demo.py`
 (singlet vs doublet ray fans), `gpu_benchmark.py` (~12× over NumPy on 2M
 rays, ~16× for the 2048² FFT, on the dev laptop GPU).
 
 ## Open questions / next steps
 
-Full discussion in DESIGN.md section 10. In rough priority order:
+Full discussion in DESIGN.md section 10. Done since the first roadmap:
+angular-spectrum propagation, aperture stop with ray aiming, finite object
+distance. In rough priority order now:
 
-1. **Angular-spectrum propagator** (`propagation.py`): near field, through-focus,
-   Fresnel/Talbot/Poisson validation — turns "far field only" into the full
-   wave-optics half.
-2. **Stop / entrance-pupil search and finite object distance** — needed for
-   camera lenses, eyepieces, and anything where the stop is not surface 1.
-3. **Freeform surfaces + eye model + power/astigmatism maps** — the path to
-   evaluating progressive lenses (Gleitsichtbrillen).
-4. Aspheric polynomial terms (Schmidt plate, aspheric lenses), traced baffles
-   instead of pupil masks, polychromatic PSF/MTF.
-5. Port wavefront assembly to the GPU only if it ever becomes the bottleneck;
+1. **Freeform surfaces + eye model + power/astigmatism maps** — the path to
+   evaluating progressive lenses (Gleitsichtbrillen). The stop (eye pupil) and
+   finite-conjugate (reading distance) prerequisites now exist.
+2. Aspheric polynomial terms (Schmidt plate, aspheric lenses), traced baffles
+   instead of pupil masks, polychromatic PSF/MTF, afocal output for eyepieces.
+3. Hybrid ray -> wave propagation to a near plane (feeding the traced wavefront
+   to `angular_spectrum`), e.g. dust/baffle shadows near the focus.
+4. Port wavefront assembly to the GPU only if it becomes the bottleneck;
    build `optics_trace.cu` with nvcc (not possible on the dev machine, which
    has no nvcc/MSVC — the same source runs through NVRTC instead).

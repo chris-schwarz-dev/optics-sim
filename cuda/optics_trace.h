@@ -21,7 +21,8 @@
  *   [2] semi_diameter         [3] aperture_aspect (local-y semi-axis ratio)
  *   [4..6]  vertex (x, y, z)
  *   [7..15] rotation R, row-major, local -> global
- *   [16] reflective (0/1)     [17] refractive index after the surface
+ *   [16] kind: 0 refract, 1 mirror, 2 pass-through (aperture stop)
+ *   [17] refractive index after the surface
  */
 #ifndef OPTICS_TRACE_H
 #define OPTICS_TRACE_H
@@ -152,7 +153,9 @@ OPT_HD static inline void optics_trace_ray(const real *surf, int nsurf, real n0,
         nrm[0] /= nlen; nrm[1] /= nlen; nrm[2] /= nlen;
 
         real dot = dir[0] * nrm[0] + dir[1] * nrm[1] + dir[2] * nrm[2];
-        if (sf[16] != (real)0) { /* mirror: d - 2 (d.n) n */
+        if (sf[16] == (real)2) {
+            /* pass-through (aperture stop): direction and index unchanged */
+        } else if (sf[16] != (real)0) { /* mirror: d - 2 (d.n) n */
             dir[0] -= (real)2 * dot * nrm[0];
             dir[1] -= (real)2 * dot * nrm[1];
             dir[2] -= (real)2 * dot * nrm[2];

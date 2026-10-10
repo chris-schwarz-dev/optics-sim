@@ -36,9 +36,10 @@ def pack_system(system, wavelength_um: float):
     for elem in system.elements:
         s = elem.surface
         c, k = s._c_k()
-        n_after = 1.0 if elem.reflective else _index_of(elem.material_after, wavelength_um)
+        kind = 2.0 if elem.passthrough else (1.0 if elem.reflective else 0.0)
+        n_after = 1.0 if kind else _index_of(elem.material_after, wavelength_um)
         rows.append([c, k, s.semi_diameter, s.aperture_aspect, *s.vertex, *s.rotation.ravel(),
-                     1.0 if elem.reflective else 0.0, n_after])
+                     kind, n_after])
     return np.array(rows, dtype=np.float64).reshape(len(rows), SURF_STRIDE), \
         float(_index_of(system.initial_medium, wavelength_um))
 

@@ -206,6 +206,28 @@ port (section 7b).
 Not done: see section 10 (progressive lenses, near-field propagation,
 non-sequential, vectorial) -- all deliberately outside the current scope.
 
+### Second extension round (2026-10-10): propagation, stop, finite conjugates
+
+- **`propagation.angular_spectrum`**: exact scalar propagation with the
+  Matsushima-Shimobaba band limit. Validated against Gaussian-beam w(z) (1%),
+  Fresnel-zone on-axis intensity, the Poisson spot (0.9202 vs the finite-window
+  closed form 0.9187), the exact Talbot distance (self-image to 1e-6, half-period
+  shift at z_T/2), and energy conservation. Through-focus uses the exact
+  spherical-wave path change delta*cos(alpha) instead of a paraxial defocus term;
+  the axial intensity of a perfect f/5 mirror matches sinc^2(u/4) to 0.02.
+- **Aperture stop anywhere** (`OpticalSystem.stop_index`, pass-through
+  elements): Newton ray aiming (finite-difference 2x2 Jacobian, all rays at
+  once) puts rays on requested stop points to ~1e-8 mm, collimated or from a
+  point object.
+- **Finite object distance**: rays leave the object point, so the spherical
+  incoming wavefront needs no reference correction. Image distance agrees
+  with rayoptics (148.0221 mm); a spherical mirror images its center of
+  curvature with zero OPD, and object -> infinity reproduces the collimated
+  case (focus shift f^2/x). Known limit: beyond ~1e6 focal lengths the aiming
+  slopes hit float noise (use `object_distance=None`).
+- The GPU kernel gained the pass-through kind (stop surfaces), covered by
+  the GPU port tests.
+
 ## 7b. Phase 2: native / CUDA port (done for the ray tracer and the FFT)
 
 `cuda/optics_trace.h` is one C++ source compiled three ways: as host code
@@ -265,9 +287,9 @@ telescopes? near field vs far field? separate kinds of simulation?
 | Single lenses, doublets, reflectors (Newtonian incl. fold, obstruction, spider) | yes: spots, wavefront, PSF, MTF, coma, chromatic focal shift | -- |
 | Other telescopes: refractor yes; Cassegrain (conic secondary, `ConicSurface` exists) nearly; Schmidt-Cassegrain, Maksutov | partial | aspheric polynomial terms (Schmidt plate), meniscus elements are fine; traced (not masked) baffles |
 | Eyepieces / afocal systems | no | stop placement away from surface 1, afocal (angular) wavefront output, finite-field pupil sampling |
-| Camera lenses (multi-element, stop inside) | no | explicit stop + entrance-pupil search, field sampling grids, polychromatic PSF/MTF |
+| Camera lenses (multi-element, stop inside) | mostly (stop + ray aiming, finite conjugates exist) | field sampling grids, polychromatic PSF/MTF |
 | **Progressive lenses (Gleitsichtbrillen)** | foundation only | see 10.2 |
-| Near-field / Fresnel / Talbot / beam propagation | **no** | angular-spectrum propagator, see 10.3 |
+| Near-field / Fresnel / Talbot / beam propagation | yes (`propagation.py`, added 2026-10-10) | hybrid ray-wavefront -> near plane hand-off (see 10.3) |
 | Stray light, ghosts | no | non-sequential engine (different algorithm) |
 | Polarization, coatings, vectorial high-NA | no | deliberately out of scope (section 4) |
 
@@ -305,7 +327,9 @@ convolved with a scene) once 1-3 exist.
 
 ### 10.3 Near field vs. far field
 
-Be precise about what is computed today. `diffraction.py` evaluates the
+Status: the angular-spectrum propagator described below is now implemented
+(`propagation.py`); the paragraph states what `diffraction.py` alone does.
+Be precise about what is computed there. `diffraction.py` evaluates the
 **field at the focus** as the Fraunhofer transform of the aberrated exit
 pupil: this is the *far-field* (focal-plane) pattern, exact within scalar
 theory for the image-forming plane, and it is what PSF/MTF need. It does

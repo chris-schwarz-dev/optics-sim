@@ -21,7 +21,9 @@ import pytest
 from optics.diffraction import circular_aperture_mask, psf_from_pupil, pupil_function
 from optics.gpu import (HEADER_PATH, CUDA_DIR, gpu_available, psf_from_pupil_gpu, read_trace_output,
                         trace_bundle_gpu, write_trace_input)
-from optics.raytrace import collimated_origins, field_direction, trace_bundle
+from optics.raytrace import (OpticalSystem, SurfaceElement, collimated_origins, field_direction,
+                             trace_bundle)
+from optics.surfaces import PlaneSurface
 from optics.systems import achromatic_doublet, newtonian_telescope, plano_convex_singlet
 from optics.wavefront import polar_pupil_samples
 
@@ -36,7 +38,12 @@ def _cases():
     for el in tilted.elements:
         el.surface.tilt_x = math.radians(0.7)
         el.surface.decenter = (0.2, -0.1)
+    stop_lens = plano_convex_singlet(100.0, aperture_diameter_mm=20.0, center_thickness_mm=3.0)
+    stop_system = OpticalSystem(
+        [SurfaceElement(PlaneSurface(vertex_z=-20.0, semi_diameter=8.0), passthrough=True)] + stop_lens.elements,
+        stop_lens.initial_medium, stop_index=0)
     return [
+        ("stop_ahead_of_singlet", stop_system, math.radians(1.0)),
         ("singlet", plano_convex_singlet(100.0, aperture_diameter_mm=20.0), 0.0),
         ("doublet_offaxis", achromatic_doublet(100.0), math.radians(2.0)),
         ("tilted_decentered_doublet", tilted, 0.0),
