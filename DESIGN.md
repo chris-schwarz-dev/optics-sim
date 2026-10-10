@@ -150,47 +150,75 @@ navier-stokes (`cpu/` reference before the GPU build):
   kernel and FFT-based propagation to CUDA/C++, reusing patterns from
   black_hole (per-ray kernel launch) and cuFFT for propagation.
 
-## 7a. Implementation status (v1 core: done)
+## 7a. Implementation status (v1 core + first extension round: done)
 
-All of section 8's validation targets pass (`python/tests/`, 12 tests).
-Notable things found during implementation rather than assumed correct
-up front:
+All of section 8's validation targets pass (`python/tests/`, 43 tests, see
+the README for what each checks). Things found during implementation rather
+than assumed correct up front:
 
-- **A real sign bug**, not a test artifact: `newtonian_telescope`
-  initially used the same radius sign convention as a lens's first
-  surface (positive R, convex toward -z / toward the incoming beam).
-  For a *mirror* facing the incoming beam, the correct shape is concave
-  toward -z, i.e. the opposite sign under this module's convention. The
-  exact ray tracer caught this immediately (rays converged behind the
-  mirror, on its far/convex side, instead of in front of it) — exactly
-  the kind of error exact ray tracing is supposed to catch and a
-  paraxial-only treatment would not have surfaced. Fixed in
-  `systems.py`; see its docstring.
-- **wavefront.py's reference "sphere" is actually a flat plane** at the
-  paraxial focus, not a true sphere centered on the exit pupil — a
-  deliberate v1 simplification (documented in wavefront.py), valid for
-  the slow (f/5), on-axis, rotationally-symmetric cases validated here.
-  Revisit before trusting OPD quantitatively for fast or off-axis systems.
-- The 2D pupil OPD map is built by **revolving the 1D on-axis radial
-  profile** — correct only because on-axis aberrations in a rotationally
-  symmetric system are themselves rotationally symmetric (pure spherical
-  + defocus, no coma/astigmatism on-axis). Off-axis OPD maps would need
-  genuine 2D (meridional + sagittal) ray fans, not attempted.
-- The Airy-pattern shape-matching test's tolerance (6%, not tighter) is
-  explained by a confirmed *discretization* artifact (radial-profile
-  binning bias near the steep part of the curve, shown to shrink as
-  resolution increases) — not a physics error. See
-  `python/tests/test_diffraction.py` for the measured numbers at
-  different resolutions.
-- End-to-end demos (`python/scripts/`) produce visually sane results:
-  the singlet's aberrated PSF is visibly broader than the diffraction-
-  limited case, its spot diagram shows the textbook S-curve signature of
-  spherical aberration, and the Newtonian's obstructed+spider pupil
-  produces the expected 4-point diffraction spikes and ring-brightening.
+- **A real sign bug** (v1): `newtonian_telescope` initially used a lens's
+  radius sign for the primary mirror, so rays converged behind the mirror.
+  The exact ray tracer caught it immediately; a paraxial-only treatment
+  would not have. See `systems.py`.
+- **Wavefront reference is now a true reference sphere** (was a flat plane).
+  `wavefront.compute_wavefront` finds the image point as the least-squares
+  focus of a tiny ring of near-chief rays, centers a sphere on it, and
+  measures OPD from an incoming plane wave. The sphere radius only enters at
+  second order (shown analytically in `wavefront.py` and checked in
+  `test_wavefront.py`: R x2 or /2 moves the RMS by < 5% even for the badly
+  aberrated f/5 singlet).
+- **The OPD map is genuinely 2D and valid at any field angle.** Exit-pupil
+  coordinates are the rays' positions on the reference sphere, so pupil
+  distortion, mirror reflection and a folded beam are handled; `to_grid`
+  resamples onto the regular grid the FFT needs.
+- **Quantitative off-axis checks that do not trust the code under test:**
+  the traced parabola comet length equals the third-order Seidel result
+  3*theta/(16 N^2) * f to ~1%; the FFT PSF centroid equals the
+  exit-pupil-averaged geometric ray offset to <1% (this pins the sign,
+  orientation and mm scale of the whole OPD -> PSF mapping). A first version
+  of that comparison disagreed by 3% -- not a bug: the PSF weights rays by
+  *exit*-pupil area, the naive geometric mean by *entrance*-pupil area (pupil
+  distortion of the paraboloid); weighting consistently made them agree.
+- **Cross-checked against another tracer.** `rayoptics` (an independent
+  sequential tracer, using SCHOTT glass data) reproduces our axis crossings for
+  the N-BK7 singlet and the N-BK7/N-F2 doublet to ~1e-6 mm at three
+  wavelengths and five heights (`test_crosscheck_rayoptics.py`; reference
+  numbers pinned in the test so it runs without rayoptics installed).
+- **Tilt/decenter exist** (`surfaces.py`), so the Newtonian is a real folded
+  telescope (45-degree elliptical flat secondary, projected radius = the
+  obstruction). Folded and unfolded telescopes have identical aberrations
+  (flat mirror = path-length neutral), which is a test. The secondary
+  vignettes real rays at larger field angles (also a test). Obstruction and
+  spider vanes remain *masks* on the exit pupil, not traced shadows.
+- **A float32 bug found by the GPU port.** The textbook quadratic root
+  formula cancels catastrophically for near-parabolic hits in single
+  precision (0.16 mm error on a Newtonian mirror hit). Both tracers now use
+  the stable form (q = -(B + sign(B) sqrt(disc))/2; roots q/A and C/q).
+- The Airy-pattern test's tolerance (6%) is a confirmed *binning*
+  artifact of the radial profile, not physics (see `test_diffraction.py`).
 
-Not yet done: `achromatic_doublet` (needs a second glass's verified
-Sellmeier coefficients), a true reference-sphere OPD calculation, and the
-CUDA port (`cuda/`, phase 2).
+Done in this round: true reference sphere, 2D off-axis OPD, tilt/decenter,
+folded Newtonian, achromatic doublet (second glass N-F2 + N-SF5 + F2 added
+from refractiveindex.info with sources), MTF (analytic cutoff/curve match,
+obstruction and aberration effects), rayoptics cross-check, and the phase 2
+port (section 7b).
+
+Not done: see section 10 (progressive lenses, near-field propagation,
+non-sequential, vectorial) -- all deliberately outside the current scope.
+
+## 7b. Phase 2: native / CUDA port (done for the ray tracer and the FFT)
+
+`cuda/optics_trace.h` is one C++ source compiled three ways: as host code
+(`cuda/optics_trace_cli.cpp`, built with g++), by nvcc (`optics_trace.cu`;
+**not built here -- no nvcc/MSVC on this machine**), and at run time by NVRTC
+through CuPy (`python/optics/gpu.py`) which *is* run on the machine's
+RTX 3050 Ti. Verified against the NumPy tracer on five systems (refracting,
+dispersive, tilted/decentered, mirror, folded with vignetting): C++ and GPU
+double precision agree to 1e-9 (observed 3e-13 mm); single precision to
+~1.5e-4 mm. cuFFT PSF equals the NumPy PSF to 1e-12. Measured on 2M rays
+(`scripts/gpu_benchmark.py`): ~12x over vectorized NumPy including transfers.
+What is *not* ported: wavefront assembly (sphere intersection, resampling) and
+the masks stay in NumPy -- they are not the bottleneck.
 
 ## 8. Validation targets
 
@@ -224,3 +252,103 @@ See `python/optics/` module stubs for the actual interface breakdown:
 dispersion), `raytrace.py` (sequential tracer), `systems.py` (named
 example systems), `wavefront.py` (OPD extraction), `diffraction.py`
 (pupil function → PSF/MTF).
+
+## 10. What it can and cannot simulate; how to organize growth
+
+Written 2026-10-10 in answer to: progressive lenses (Gleitsichtbrillen)?
+telescopes? near field vs far field? separate kinds of simulation?
+
+### 10.1 Capability matrix
+
+| Application | Today | What is missing |
+|---|---|---|
+| Single lenses, doublets, reflectors (Newtonian incl. fold, obstruction, spider) | yes: spots, wavefront, PSF, MTF, coma, chromatic focal shift | -- |
+| Other telescopes: refractor yes; Cassegrain (conic secondary, `ConicSurface` exists) nearly; Schmidt-Cassegrain, Maksutov | partial | aspheric polynomial terms (Schmidt plate), meniscus elements are fine; traced (not masked) baffles |
+| Eyepieces / afocal systems | no | stop placement away from surface 1, afocal (angular) wavefront output, finite-field pupil sampling |
+| Camera lenses (multi-element, stop inside) | no | explicit stop + entrance-pupil search, field sampling grids, polychromatic PSF/MTF |
+| **Progressive lenses (Gleitsichtbrillen)** | foundation only | see 10.2 |
+| Near-field / Fresnel / Talbot / beam propagation | **no** | angular-spectrum propagator, see 10.3 |
+| Stray light, ghosts | no | non-sequential engine (different algorithm) |
+| Polarization, coatings, vectorial high-NA | no | deliberately out of scope (section 4) |
+
+### 10.2 Progressive lenses
+
+The pieces that exist and carry over unchanged: exact 3D tracing, dispersion
+(Sellmeier; ophthalmic indices 1.5-1.9), tilt/decenter (pantoscopic tilt, wrap
+angle, vertex distance), wavefront -> PSF/MTF per gaze direction. What a
+progressive needs that is not there:
+
+1. **Freeform surface**: sag z(x, y) with continuously varying curvature (XY
+   polynomial, B-spline or gridded map). The conic quadratic does not apply;
+   intersection becomes a vectorized Newton iteration on the ray parameter,
+   normals from the sag gradient. Moderate work, well-contained
+   (`surfaces.FreeformSurface`).
+2. **Eye as the stop, finite object distance**: wearers look through the lens
+   with a 3-4 mm pupil that rotates about the eye's center of rotation, at
+   objects 0.4 m - infinity. Today the entrance pupil is the first surface's
+   aperture and the object is at infinity. Needs: pupil/stop at the eye,
+   spherical-wave (point-object) ray launching, an eye model (Navarro / Liou-
+   Brennan) with accommodation, retina as image surface.
+3. **The metrics people actually look at**: power error and astigmatism maps
+   over gaze angle vs. the prescription (sphere, cylinder, axis, addition).
+   These come from the second derivatives of the wavefront at the eye pupil
+   (defocus + astigmatism terms) -- a different read-out of the same
+   wavefront machinery, not new physics.
+4. **Design vs. evaluation**: evaluating a *given* progressive surface (a
+   sag map) is the feasible near-term goal. *Designing* one (corridor
+   length, inset, minimizing unwanted astigmatism) is an optimization problem
+   with real research behind it (needs a differentiable or at least fast
+   forward model, which the GPU tracer helps with).
+
+Natural payoff: a through-the-lens vision simulator (spatially varying PSF
+convolved with a scene) once 1-3 exist.
+
+### 10.3 Near field vs. far field
+
+Be precise about what is computed today. `diffraction.py` evaluates the
+**field at the focus** as the Fraunhofer transform of the aberrated exit
+pupil: this is the *far-field* (focal-plane) pattern, exact within scalar
+theory for the image-forming plane, and it is what PSF/MTF need. It does
+**not** propagate light over a finite distance, so it cannot show:
+through-focus behavior (beyond adding a defocus term to the OPD, which is only
+a paraxial approximation), Fresnel/near-field diffraction (an aperture, edge
+or dust particle at a small Fresnel number), the Talbot effect, Poisson spot,
+Gaussian-beam/laser propagation, or the shadow of baffles/spider on a nearby
+surface.
+
+The standard fix is a single **angular-spectrum propagator** (FFT, exact
+scalar propagation with no paraxial approximation):
+
+    U_z = IFFT[ FFT(U_0) * exp(i z sqrt(k^2 - kx^2 - ky^2)) ]
+
+with band-limiting for large z; Fresnel and Fraunhofer are its limits. One
+module (`propagation.py`) then covers near field, far field and through-focus,
+and the ray-traced wavefront feeds it as the starting field. Validation
+targets that do not depend on the code: on-axis intensity behind a circular
+aperture I/I0 = 4 sin^2(pi a^2 / (2 lambda z)) (Fresnel zone oscillations),
+Poisson spot behind an opaque disc, Talbot distance 2 d^2 / lambda for a
+grating, Gaussian-beam width evolution w(z). Cheap (reuses the FFT/GPU
+path) and the most valuable next step for the wave-optics half.
+
+### 10.4 Separate the physics engines, not the applications
+
+Recommendation: keep one repo and one core, split by **physical model**, and
+put applications on top as thin scenario layers.
+
+- *Engines* (algorithms that genuinely differ -- keep apart): sequential
+  geometric tracer (today) | non-sequential tracer for stray light and ghosts
+  (BVH, many surfaces, different data flow) | scalar wave propagation (today's
+  FFT stage + the angular-spectrum propagator) | vectorial/polarization
+  (Jones/thin-film; heavier, only if needed) | compute backends (NumPy, CUDA).
+- *Applications* (same engines, different set-up, stops, objects and metrics):
+  `telescope` (Newtonian, Cassegrain, eyepieces; afocal outputs),
+  `ophthalmic` (freeform surfaces, eye model, power/astigmatism maps),
+  `imaging` (camera lenses, field/through-focus MTF). These become modules
+  or subpackages of `optics/` rather than separate projects, because they
+  share surfaces, materials, tracing, wavefront and the GPU kernel, and a
+  fix to any of those (such as the float32 root bug above) should help all.
+
+The existing separation of `surfaces / materials / raytrace / wavefront /
+diffraction / systems` already follows this; the next structural change
+would be moving the named example systems into an `apps/` (or `systems/`)
+package as the application layers grow.

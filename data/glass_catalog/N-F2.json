@@ -1,0 +1,15 @@
+{
+  "name": "N-F2",
+  "B1": 1.39757037,
+  "B2": 0.159201403,
+  "B3": 1.2686543,
+  "C1": 0.00995906143,
+  "C2": 0.0546931752,
+  "C3": 119.248346,
+  "valid_range_um": [
+    0.365,
+    2.5
+  ],
+  "source": "https://refractiveindex.info/?shelf=specs&book=SCHOTT-optical&page=N-F2 (database file data/specs/schott/optical/N-F2.yml, formula 2)",
+  "retrieved": "2026-10-10"
+}

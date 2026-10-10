@@ -28,10 +28,37 @@ Convention:
   curvature is on the +z side of the vertex (surface is convex toward -z,
   i.e. bulges toward the incoming ray for a typical first surface).
 - Units: millimeters throughout, unless noted otherwise.
+
+Tilt / decenter (added after v1): every surface may be decentered
+(`decenter=(dx, dy)`, mm, transverse shift of the vertex) and tilted
+(`tilt_x`, `tilt_y`, radians; rotation about the global x / y axis, applied
+as R = Ry(tilt_y) @ Rx(tilt_x) about the vertex). The surface's local frame
+is then `p_local = R^T (p - vertex)`; a ray is intersected in that frame and
+the hit point / normal are rotated back. Tilting a flat by 45 degrees is how
+a Newtonian's folding secondary is modeled (systems.newtonian_telescope).
+`aperture_aspect` stretches the clear aperture along the surface's local y
+axis (semi-axis = semi_diameter * aspect), so a 45-degree flat can be given
+the elliptical outline whose projection onto the beam is a circle.
+
+All intersection code is vectorized over N rays at once (arrays of shape
+(N, 3)); a missed ray gets t = NaN.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+import numpy as np
+
+_EPS_T = 1e-9
+
+
+def rotation_matrix(tilt_x: float, tilt_y: float) -> np.ndarray:
+    """R = Ry(tilt_y) @ Rx(tilt_x); maps surface-local vectors to global."""
+    cx, sx = math.cos(tilt_x), math.sin(tilt_x)
+    cy, sy = math.cos(tilt_y), math.sin(tilt_y)
+    rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    return ry @ rx
 
 
 @dataclass
@@ -40,104 +67,113 @@ class Surface:
 
     vertex_z: position of the surface vertex on the optical axis.
     semi_diameter: clear aperture radius (rays outside this miss the surface).
+    decenter / tilt_x / tilt_y / aperture_aspect: see module docstring.
     """
 
     vertex_z: float
     semi_diameter: float
+    decenter: tuple = field(default=(0.0, 0.0), kw_only=True)
+    tilt_x: float = field(default=0.0, kw_only=True)
+    tilt_y: float = field(default=0.0, kw_only=True)
+    aperture_aspect: float = field(default=1.0, kw_only=True)
 
-    def local_intersect(self, origin, direction):
-        """Ray-surface intersection in the surface's local frame (vertex at
-        origin). Returns (t, point, normal) for the closest valid forward
-        hit within the clear aperture, or None on a miss."""
-        raise NotImplementedError
+    # curvature c = 1/R and conic constant k; subclasses override.
+    def _c_k(self):
+        return 0.0, 0.0
 
-    def intersect(self, origin, direction):
-        """Ray-surface intersection in global coordinates (ray origin/dir
-        already in the system's global frame; only a z-translation to the
-        vertex is applied, since v1 systems are coaxial -- no tilt/decenter)."""
-        local_origin = (origin[0], origin[1], origin[2] - self.vertex_z)
-        hit = self.local_intersect(local_origin, direction)
-        if hit is None:
-            return None
-        t, point, normal = hit
-        global_point = (point[0], point[1], point[2] + self.vertex_z)
-        return t, global_point, normal
+    @property
+    def vertex(self) -> np.ndarray:
+        return np.array([self.decenter[0], self.decenter[1], self.vertex_z], dtype=float)
+
+    @property
+    def rotation(self) -> np.ndarray:
+        return rotation_matrix(self.tilt_x, self.tilt_y)
+
+    def intersect(self, origins, directions):
+        """Vectorized ray-surface intersection in global coordinates.
+
+        origins, directions: (N, 3) arrays (directions need not be unit
+        length for the geometry, but the returned t is in their units).
+        Returns (t, points, normals): t is (N,) with NaN for a miss, points
+        and normals are (N, 3) (normals are unit length, arbitrary sign;
+        rows for misses are NaN).
+        """
+        o = np.atleast_2d(np.asarray(origins, dtype=float))
+        d = np.atleast_2d(np.asarray(directions, dtype=float))
+        rot = self.rotation
+        lo = (o - self.vertex) @ rot          # R^T applied to row vectors
+        ld = d @ rot
+        c, k = self._c_k()
+        t, lp, ln = _conic_intersect_local(lo, ld, c, k, self.semi_diameter, self.aperture_aspect)
+        points = lp @ rot.T + self.vertex
+        normals = ln @ rot.T
+        return t, points, normals
 
 
-def _normalize(v):
-    n = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
-    return (v[0] / n, v[1] / n, v[2] / n)
+def _in_aperture(x, y, semi_diameter, aspect):
+    return (x / semi_diameter) ** 2 + (y / (semi_diameter * aspect)) ** 2 <= 1.0
 
 
-def _conic_intersect(origin, direction, c: float, k: float, semi_diameter: float):
-    """Shared implementation for sphere/parabola/general conic: solves the
-    quadratic from the implicit conic equation above. c=0 is handled as a
-    plane (degenerate conic, avoids division by zero in the quadratic
-    formula's A coefficient)."""
-    ox, oy, oz = origin
-    dx, dy, dz = direction
+def _conic_intersect_local(o, d, c, k, semi_diameter, aspect=1.0):
+    """Solve the quadratic from the implicit conic equation (module
+    docstring) for every ray; pick the nearest forward root that lies in the
+    clear aperture. c == 0 is the plane (the quadratic degenerates)."""
+    n = o.shape[0]
+    t_out = np.full(n, np.nan)
+    p_out = np.full((n, 3), np.nan)
+    n_out = np.full((n, 3), np.nan)
+
+    ox, oy, oz = o[:, 0], o[:, 1], o[:, 2]
+    dx, dy, dz = d[:, 0], d[:, 1], d[:, 2]
 
     if c == 0.0:
-        return _plane_intersect(origin, direction, semi_diameter)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = -oz / dz
+        ok = (np.abs(dz) > 1e-14) & (t > _EPS_T)
+        x = ox + t * dx
+        y = oy + t * dy
+        ok &= _in_aperture(x, y, semi_diameter, aspect)
+        t_out[ok] = t[ok]
+        p_out[ok] = np.stack([x[ok], y[ok], np.zeros(ok.sum())], axis=1)
+        n_out[ok] = (0.0, 0.0, -1.0)
+        return t_out, p_out, n_out
 
     A = c * (dx * dx + dy * dy + (1 + k) * dz * dz)
     B = 2 * c * (ox * dx + oy * dy + (1 + k) * oz * dz) - 2 * dz
     C = c * (ox * ox + oy * oy + (1 + k) * oz * oz) - 2 * oz
 
-    if abs(A) < 1e-14:
-        # Degenerates to linear (e.g. direction has dz=0 and k=-1 term
-        # vanishes for a parabola hit parallel to its own axis tangent).
-        if abs(B) < 1e-14:
-            return None
-        t_candidates = [-C / B]
-    else:
+    with np.errstate(divide="ignore", invalid="ignore"):
         disc = B * B - 4 * A * C
-        if disc < 0:
-            return None
-        sqrt_disc = math.sqrt(disc)
-        t_candidates = [(-B - sqrt_disc) / (2 * A), (-B + sqrt_disc) / (2 * A)]
+        sq = np.sqrt(np.where(disc >= 0, disc, np.nan))
+        linear = np.abs(A) < 1e-14
+        # numerically stable quadratic roots (no cancellation between B and
+        # sqrt(disc), which matters for near-parabolic hits in float32):
+        # q = -(B + sign(B) sqrt(disc)) / 2, roots q/A and C/q
+        q = -0.5 * (B + np.copysign(sq, B))
+        t1 = np.where(linear, -C / B, q / A)
+        t2 = np.where(linear, np.nan, C / q)
 
-    best = None
-    for t in sorted(t for t in t_candidates if t > 1e-9):
+    best = np.full(n, np.nan)
+    # try the smaller root first, then the larger, mirroring the scalar
+    # version this replaced (first valid root in the aperture wins)
+    for t in (np.fmin(t1, t2), np.fmax(t1, t2)):
         x = ox + t * dx
         y = oy + t * dy
-        z = oz + t * dz
-        if x * x + y * y <= semi_diameter * semi_diameter:
-            best = t
-            break
-    if best is None:
-        return None
+        valid = np.isfinite(t) & (t > _EPS_T) & _in_aperture(x, y, semi_diameter, aspect)
+        take = valid & np.isnan(best)
+        best[take] = t[take]
 
-    x = ox + best * dx
-    y = oy + best * dy
-    z = oz + best * dz
-    point = (x, y, z)
-
-    # Normal = gradient of F(x,y,z) = c*(x^2+y^2+(1+k)z^2) - 2z, i.e.
-    # (2cx, 2cy, 2c(1+k)z - 2), normalized. Oriented later by the caller
-    # (raytrace.py) to point back against the incident ray, per the
-    # vector Snell's law convention used there.
-    nx = c * x
-    ny = c * y
-    nz = c * (1 + k) * z - 1
-    normal = _normalize((nx, ny, nz))
-
-    return best, point, normal
-
-
-def _plane_intersect(origin, direction, semi_diameter: float):
-    ox, oy, oz = origin
-    dx, dy, dz = direction
-    if abs(dz) < 1e-14:
-        return None
-    t = -oz / dz
-    if t <= 1e-9:
-        return None
-    x = ox + t * dx
-    y = oy + t * dy
-    if x * x + y * y > semi_diameter * semi_diameter:
-        return None
-    return t, (x, y, 0.0), (0.0, 0.0, -1.0)
+    hit = np.isfinite(best)
+    tb = best[hit]
+    x = ox[hit] + tb * dx[hit]
+    y = oy[hit] + tb * dy[hit]
+    z = oz[hit] + tb * dz[hit]
+    nx, ny, nz = c * x, c * y, c * (1 + k) * z - 1
+    norm = np.sqrt(nx * nx + ny * ny + nz * nz)
+    t_out[hit] = tb
+    p_out[hit] = np.stack([x, y, z], axis=1)
+    n_out[hit] = np.stack([nx / norm, ny / norm, nz / norm], axis=1)
+    return t_out, p_out, n_out
 
 
 @dataclass
@@ -146,9 +182,8 @@ class SphericalSurface(Surface):
 
     radius: float
 
-    def local_intersect(self, origin, direction):
-        c = 1.0 / self.radius if self.radius != 0.0 else 0.0
-        return _conic_intersect(origin, direction, c, 0.0, self.semi_diameter)
+    def _c_k(self):
+        return (1.0 / self.radius if self.radius != 0.0 else 0.0), 0.0
 
 
 @dataclass
@@ -162,9 +197,8 @@ class ParabolicSurface(Surface):
 
     radius: float
 
-    def local_intersect(self, origin, direction):
-        c = 1.0 / self.radius if self.radius != 0.0 else 0.0
-        return _conic_intersect(origin, direction, c, -1.0, self.semi_diameter)
+    def _c_k(self):
+        return (1.0 / self.radius if self.radius != 0.0 else 0.0), -1.0
 
 
 @dataclass
@@ -174,14 +208,10 @@ class ConicSurface(Surface):
     radius: float
     conic_constant: float
 
-    def local_intersect(self, origin, direction):
-        c = 1.0 / self.radius if self.radius != 0.0 else 0.0
-        return _conic_intersect(origin, direction, c, self.conic_constant, self.semi_diameter)
+    def _c_k(self):
+        return (1.0 / self.radius if self.radius != 0.0 else 0.0), self.conic_constant
 
 
 @dataclass
 class PlaneSurface(Surface):
     """Flat surface (e.g. a Newtonian's flat secondary, or a stop/aperture plane)."""
-
-    def local_intersect(self, origin, direction):
-        return _plane_intersect(origin, direction, self.semi_diameter)

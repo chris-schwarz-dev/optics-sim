@@ -149,3 +149,76 @@ def radial_profile(image, center=None):
     counts = np.bincount(r_int.ravel(), minlength=max_r + 1)
     profile = sums / np.maximum(counts, 1)
     return np.arange(max_r + 1), profile
+
+
+# --- wavefront -> PSF/MTF with correct physical scaling -------------------
+
+def image_pitch_mm(wf, n: int, pad_factor: int, wavelength_um: float = None) -> float:
+    """Image-plane pixel pitch (mm, in the plane through the image point
+    perpendicular to the chief ray) of psf_from_wavefront's output:
+
+        dx = lambda * R / (M * dxi),   M = n * pad_factor, dxi = 2*rho / n
+
+    with R the reference-sphere radius and rho the traced exit-pupil radius
+    (wavefront.Wavefront). Only the ratio rho/R (the image-space NA)
+    matters physically, so this is independent of where the sphere sits."""
+    wl_mm = (wavelength_um or wf.wavelength_um) * 1e-3
+    return wl_mm * wf.ref_radius * n / (2.0 * wf.pupil_radius_mm * n * pad_factor)
+
+
+def psf_from_wavefront(wf, n: int = 256, pad_factor: int = 4, obstruction_ratio: float = 0.0,
+                       n_vanes: int = 0, vane_width_fraction: float = 0.0, extra_mask=None):
+    """PSF of a traced wavefront (wavefront.compute_wavefront). Resamples the
+    OPD onto an n x n exit-pupil grid, applies an optional central
+    obstruction (fraction of the pupil radius), spider vanes (`n_vanes`
+    lines through the center, width = vane_width_fraction * pupil radius)
+    and any extra mask, then FFTs. Returns (psf, pitch_mm); the PSF array
+    axes are (e2, e1) of the wavefront, i.e. psf[iy, ix] at image-plane offset
+    ((ix - M/2) * pitch) e1 + ((iy - M/2) * pitch) e2 from the image point."""
+    opd, mask, _ = wf.to_grid(n)
+    if obstruction_ratio > 0:
+        mask = mask * circular_aperture_mask((n, n), radius_px=n / 2, obstruction_ratio=obstruction_ratio)
+    if n_vanes:
+        mask = mask * spider_vane_mask((n, n), n_vanes=n_vanes, vane_width_px=vane_width_fraction * n / 2)
+    if extra_mask is not None:
+        mask = mask * extra_mask
+    psf = psf_from_pupil(pupil_function(mask, opd), pad_factor=pad_factor)
+    return psf, image_pitch_mm(wf, n, pad_factor)
+
+
+def psf_centroid(psf, pitch_mm: float):
+    """Intensity-weighted centroid (mm) of a PSF relative to the array's
+    center pixel (M/2, M/2), i.e. relative to the reference image point:
+    returns (cx, cy) along the array's (axis 1, axis 0) directions."""
+    m_y, m_x = psf.shape
+    y, x = np.indices(psf.shape).astype(float)
+    total = psf.sum()
+    return ((psf * (x - m_x // 2)).sum() / total * pitch_mm,
+            (psf * (y - m_y // 2)).sum() / total * pitch_mm)
+
+
+def mtf_frequencies(pitch_mm: float, size: int):
+    """Spatial-frequency axis (cycles/mm) of mtf_from_psf's output, which is
+    fftshift-ed so index size//2 is zero frequency."""
+    return (np.arange(size) - size // 2) / (size * pitch_mm)
+
+
+def diffraction_limited_mtf(nu, wavelength_um: float, na: float):
+    """Closed-form MTF of an unobstructed circular aperture (Goodman ch. 6;
+    Born & Wolf): MTF(s) = (2/pi) * (acos(s) - s*sqrt(1 - s^2)), s = nu/nu_c,
+    cutoff nu_c = 2*NA/lambda (= 1/(lambda * F#) in air, for the usual
+    working F-number F# = 1/(2 NA)). nu in cycles/mm."""
+    nu_c = 2.0 * na / (wavelength_um * 1e-3)
+    s = np.clip(np.abs(np.asarray(nu, dtype=float)) / nu_c, 0.0, 1.0)
+    return (2.0 / np.pi) * (np.arccos(s) - s * np.sqrt(1.0 - s * s))
+
+
+def mtf_axis_slices(psf, pitch_mm: float):
+    """MTF along the two image axes through zero frequency: returns
+    (nu_cyc_per_mm, mtf_along_e1, mtf_along_e2) for nu >= 0. For an
+    off-axis field these are the two orthogonal (e.g. tangential/sagittal)
+    contrast curves."""
+    mtf = mtf_from_psf(psf)
+    m_y, m_x = mtf.shape
+    nu_x = mtf_frequencies(pitch_mm, m_x)[m_x // 2:]
+    return nu_x, mtf[m_y // 2, m_x // 2:], mtf[m_y // 2:, m_x // 2]

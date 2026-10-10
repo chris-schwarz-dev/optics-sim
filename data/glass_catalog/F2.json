@@ -1,0 +1,15 @@
+{
+  "name": "F2",
+  "B1": 1.34533359,
+  "B2": 0.209073176,
+  "B3": 0.937357162,
+  "C1": 0.00997743871,
+  "C2": 0.0470450767,
+  "C3": 111.886764,
+  "valid_range_um": [
+    0.32,
+    2.5
+  ],
+  "source": "https://refractiveindex.info/?shelf=specs&book=SCHOTT-optical&page=F2 (database file data/specs/schott/optical/F2.yml, formula 2)",
+  "retrieved": "2026-10-10"
+}

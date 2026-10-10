@@ -11,6 +11,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+gpu = ["cupy-cuda12x[ctk]"]
+crosscheck = ["rayoptics"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

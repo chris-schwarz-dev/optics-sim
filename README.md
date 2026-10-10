@@ -3,115 +3,121 @@
 Lens and telescope optics simulator combining exact geometric ray tracing
 with Fourier-optics diffraction, so real lens systems/aberrations and real
 diffraction/interference effects come from one pipeline. See
-[DESIGN.md](DESIGN.md) for the full brainstorm, research references, and
-scope decisions — this file is the quick-reference summary.
+[DESIGN.md](DESIGN.md) for the full brainstorm, research references, scope
+decisions, and (section 10) what it can and cannot simulate yet — this file is
+the quick-reference summary.
 
 ## What it does and why
 
-Traces real (non-paraxial) 3D rays through spherical/parabolic
-lens/mirror systems to get spot diagrams and aberrations (spherical, coma,
-astigmatism, chromatic), then extracts the wavefront error across the exit
-pupil and Fourier-transforms it to get the diffraction-limited point-spread
-function (PSF) and MTF — including central obstructions and spider vanes
-for reflector telescopes like a Newtonian. The two halves share one
-pipeline (ray trace → OPD → pupil function → FFT) rather than being
-separate toy demos, which is also how professional lens design tools work.
+Traces real (non-paraxial) 3D rays through spherical/parabolic/conic
+lens/mirror systems — including tilted and decentered surfaces — to get spot
+diagrams and aberrations (spherical, coma, astigmatism, chromatic), then
+extracts the wavefront error across the exit pupil on a true reference sphere
+and Fourier-transforms it to get the diffraction PSF and MTF, including central
+obstructions and spider vanes for reflector telescopes. The two halves share
+one pipeline (ray trace → OPD → pupil function → FFT), which is also how
+professional lens design tools work. The ray tracer and the FFT also run on
+the GPU (CUDA kernel, cuFFT).
 
 ## Scope and known limitations
 
-v1 scope: rotationally-symmetric systems (spheres/parabolas/planes),
-exact 3D (skew) ray tracing, multi-wavelength dispersion for chromatic
-aberration, and the full ray-trace → diffraction pipeline together.
+Rotationally-symmetric prescriptions (spheres/parabolas/conics/planes) with
+optional per-surface tilt and decenter; exact 3D (skew) rays; multi-wavelength
+dispersion; collimated (object-at-infinity) illumination at any field angle;
+the full ray-trace → diffraction pipeline.
 
-Deliberately out of scope for now (see DESIGN.md section 4 for the full
-list and reasoning): vectorial/polarization-dependent diffraction, thin-film
-coatings, tolerancing/manufacturing-error modeling, and non-sequential
-(stray-light) ray tracing. This targets specific validated test cases, not
-general-purpose CAD-grade robustness (DESIGN.md section 8 lists exactly
-what's validated against what).
+Not supported (DESIGN.md sections 4 and 10): freeform surfaces (so no
+progressive lenses yet), finite object distance and an eye/stop away from the
+first surface, near-field (Fresnel) propagation — only the focal-plane,
+far-field PSF is computed —, non-sequential stray-light tracing, vectorial /
+polarization effects, coatings, tolerancing beyond explicit tilt/decenter.
+Obstructions (a Newtonian's secondary shadow, spider vanes) are pupil masks,
+not traced shadows. This targets specific validated cases, not CAD-grade
+robustness.
 
 ## Structure
 
 ```
-DESIGN.md                research, scope, architecture, validation targets
-python/                  phase 1: NumPy/SciPy prototype (current focus)
+DESIGN.md                research, scope, architecture, validation, roadmap
+python/
   optics/
-    surfaces.py           surface geometry + exact ray intersection
-    materials.py           glass dispersion (Sellmeier equation)
-    raytrace.py            sequential ray tracer (Snell's law, no paraxial approx.)
-    wavefront.py           OPD extraction across the exit pupil
-    diffraction.py         pupil function -> FFT -> PSF/MTF
-    systems.py             named example systems (singlet, doublet, Newtonian)
-  tests/                  validation tests (see DESIGN.md section 8)
-  scripts/                demo scripts (spot diagrams, PSF, full Newtonian)
-data/glass_catalog/      Sellmeier coefficients, sourced from refractiveindex.info
-cuda/                    phase 2 placeholder: CUDA/C++ port (not started)
+    surfaces.py           conic/plane surfaces, tilt, decenter, elliptical apertures (vectorized)
+    materials.py          glass dispersion (Sellmeier)
+    raytrace.py           sequential 3D tracer (Snell's law, vectorized over rays)
+    wavefront.py          OPD on a true reference sphere, 2D, any field angle
+    diffraction.py        pupil function -> FFT -> PSF / MTF, masks, analytic references
+    systems.py            singlet, achromatic doublet, folded Newtonian
+    gpu.py                CuPy/NVRTC GPU tracer, cuFFT PSF, native exchange format
+  tests/                  43 validation tests
+  scripts/                demos: spot, PSF, Newtonian, MTF, chromatic, GPU benchmark
+data/glass_catalog/      Sellmeier coefficients (N-BK7, N-F2, F2, N-SF5) with sources
+cuda/                    optics_trace.h: one C++ source = host build + CUDA kernel
+assets/                  demo output images
 ```
 
 ## Key design decisions with tradeoffs
 
-- **Exact ray tracing, not paraxial + Seidel coefficients** — more
-  implementation work up front, but aberrations come out as a natural
-  consequence of correct geometry rather than a separate perturbative
-  model that has to be independently validated. Seidel theory remains
-  available later purely as an analytic cross-check.
-- **Scalar diffraction (Fraunhofer/FFT), not vectorial** — much simpler
-  and standard for NA well below ~0.7 (every target system here qualifies);
-  trades away accuracy at high NA that isn't needed for any planned system.
-- **Python first, CUDA later** — matches the navier-stokes precedent
-  (`cpu/` reference before the GPU build): validate physics correctness
-  cheaply before paying for a GPU port, at the cost of not having
-  GPU performance from day one.
-- **Ray tracing + diffraction together in v1, not staged** — a bigger
-  surface area to get right before anything works end-to-end, chosen
-  because the combined pipeline is what makes the tool actually useful
-  (a project decision, not a technical requirement).
+- **Exact ray tracing, not paraxial + Seidel coefficients** — more work up
+  front, but aberrations are a consequence of correct geometry. Seidel theory
+  is used as an *independent cross-check* (the parabola's coma matches
+  3θ/(16N²)·f to ~1%).
+- **Scalar diffraction (Fraunhofer/FFT), not vectorial** — standard for NA well
+  below ~0.7 (all target systems); trades accuracy at high NA we do not need.
+- **True reference sphere, exit-pupil resampling** — the wavefront is measured
+  against a sphere centered on the image point, in exit-pupil coordinates, so
+  pupil distortion, fold mirrors and vignetting need no special cases.
+- **Python first, CUDA second** — physics validated on the CPU before the GPU
+  port; the GPU kernel is the same source as the C++ reference and is tested
+  against the NumPy tracer.
+- **Obstructions as masks** — simple and exact for the diffraction stage, at
+  the cost of not tracing the secondary's actual shadow.
 
 ## How to validate/reproduce
 
-All 12 tests pass (see DESIGN.md section 7a for what was actually found
-and adjusted during implementation, including a real mirror-sign bug the
-exact ray tracer caught):
-
 ```sh
 cd python
-python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest -v
+python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"    # Linux/macOS: .venv/bin/pip
+.venv/Scripts/python -m pytest -v                                   # 43 tests
+# optional extras: GPU tests / benchmark, live rayoptics cross-check
+.venv/Scripts/pip install "cupy-cuda12x[ctk]" rayoptics
 ```
 
-- `test_materials.py`: N-BK7's Sellmeier formula reproduces its published
-  nd, and shows normal dispersion (blue index > red index).
-- `test_raytrace.py`: a well-defined paraxial focus emerges from the
-  exact tracer with no paraxial approximation built in; the singlet's
-  marginal ray focuses shorter than its paraxial ray (undercorrected
-  spherical aberration) and blue focuses shorter than red (chromatic
-  aberration); a parabolic mirror shows exactly zero on-axis spherical
-  aberration and growing off-axis coma/astigmatism blur.
-- `test_diffraction.py`: the FFT pipeline matches the closed-form Airy
-  pattern and Rayleigh criterion for an unobstructed aperture, and a
-  central obstruction measurably increases energy in the diffraction
-  rings, vs. the unobstructed case.
-- `test_wavefront.py`: the ray-trace → OPD bridge is zero near-axis and
-  grows monotonically with aperture height, consistent with the
-  spherical aberration direction confirmed directly in test_raytrace.py.
+Tests skip cleanly when their optional toolchain is missing (g++ for the C++
+build, CuPy + a CUDA device for the GPU tests, rayoptics for the live
+cross-check). All 43 ran (none skipped) on the development machine
+(RTX 3050 Ti, g++ 13.2 via MSYS2).
 
-Demo scripts (`python/scripts/`, write PNGs to `assets/`) show this
-end-to-end, not just via test assertions: `spot_diagram.py` (the classic
-spherical-aberration S-curve), `psf_demo.py` (diffraction-limited Airy
-pattern vs. the singlet's real, visibly-broadened aberrated PSF), and
-`newtonian_demo.py` (the obstruction + 4-vane spider's diffraction spikes
-and ring-brightening).
+| Test file | What it validates against |
+|---|---|
+| `test_materials.py` | N-BK7 Sellmeier reproduces published nd; normal dispersion |
+| `test_raytrace.py` | self-consistent paraxial focus; singlet marginal ray focuses short; blue short of red; parabola has zero on-axis spherical aberration and growing off-axis blur |
+| `test_crosscheck_rayoptics.py` | singlet and doublet axis crossings vs. the independent `rayoptics` tracer (~1e-6 mm), 3 wavelengths × several heights |
+| `test_doublet.py` | traced EFL = requested f; F–C focal shift ≥20× smaller than the singlet; diffraction-limited at f/10 |
+| `test_wavefront.py` | zero on-axis parabola OPD; image NA = 1/(2F#); **Seidel coma 3θ/(16N²)·f**; FFT PSF centroid = geometric ray centroid; reference-radius insensitivity; pupil area |
+| `test_tilt_decenter.py` | 45° flat folds the beam; mirror tilt deviates 2α; decenter = pure translation; tilt breaks y- but preserves x-symmetry; folded Newtonian focus/chief ray; fold leaves aberrations unchanged; secondary vignettes at large field |
+| `test_diffraction.py` | Airy pattern, Rayleigh criterion, obstruction moves energy into rings |
+| `test_mtf.py` | MTF(0)=1, **analytic circular-aperture MTF** to 0.02, cutoff 1/(λF#), obstruction lowers mid-frequency contrast, singlet vs doublet, coma splits the two axes |
+| `test_gpu_port.py` | C++ and CUDA (double) tracers = NumPy to 1e-9 on 5 systems; float32 close; cuFFT PSF = NumPy PSF |
+
+Demos (`python/scripts/`, write PNGs to `assets/`): `spot_diagram.py`,
+`psf_demo.py` (singlet PSF vs Airy), `newtonian_demo.py` (rings, spider
+spikes, coma through the folded path), `mtf_demo.py`, `chromatic_demo.py`
+(singlet vs doublet ray fans), `gpu_benchmark.py` (~12× over NumPy on 2M
+rays, ~16× for the 2048² FFT, on the dev laptop GPU).
 
 ## Open questions / next steps
 
-- `achromatic_doublet` is still unimplemented — needs a second (flint)
-  glass's verified Sellmeier coefficients in `data/glass_catalog/`.
-- `wavefront.py`'s OPD uses a flat reference plane, not a true reference
-  sphere — fine for the slow (f/5), on-axis cases validated here; revisit
-  before trusting it quantitatively for fast or off-axis systems.
-- Off-axis (2D, non-rotationally-symmetric) OPD maps — needed for a real
-  coma/astigmatism-aware PSF — aren't implemented; only the on-axis
-  radially-symmetric case is.
-- A physically-folded Newtonian secondary needs tilt/decenter support in
-  `surfaces.py`, which v1 doesn't have (DESIGN.md section 7a / `systems.py`).
-- CUDA port (`cuda/`) is phase 2, not started.
+Full discussion in DESIGN.md section 10. In rough priority order:
+
+1. **Angular-spectrum propagator** (`propagation.py`): near field, through-focus,
+   Fresnel/Talbot/Poisson validation — turns "far field only" into the full
+   wave-optics half.
+2. **Stop / entrance-pupil search and finite object distance** — needed for
+   camera lenses, eyepieces, and anything where the stop is not surface 1.
+3. **Freeform surfaces + eye model + power/astigmatism maps** — the path to
+   evaluating progressive lenses (Gleitsichtbrillen).
+4. Aspheric polynomial terms (Schmidt plate, aspheric lenses), traced baffles
+   instead of pupil masks, polychromatic PSF/MTF.
+5. Port wavefront assembly to the GPU only if it ever becomes the bottleneck;
+   build `optics_trace.cu` with nvcc (not possible on the dev machine, which
+   has no nvcc/MSVC — the same source runs through NVRTC instead).

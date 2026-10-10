@@ -1,0 +1,15 @@
+{
+  "name": "N-SF5",
+  "B1": 1.52481889,
+  "B2": 0.187085527,
+  "B3": 1.42729015,
+  "C1": 0.011254756,
+  "C2": 0.0588995392,
+  "C3": 129.141675,
+  "valid_range_um": [
+    0.37,
+    2.5
+  ],
+  "source": "https://refractiveindex.info/?shelf=specs&book=SCHOTT-optical&page=N-SF5 (database file data/specs/schott/optical/N-SF5.yml, formula 2)",
+  "retrieved": "2026-10-10"
+}
