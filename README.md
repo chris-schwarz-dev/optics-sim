@@ -1,137 +1,126 @@
 # optics-sim
 
-Lens and telescope optics simulator combining exact geometric ray tracing
-with Fourier-optics diffraction, so real lens systems/aberrations and real
-diffraction/interference effects come from one pipeline. See
-[DESIGN.md](DESIGN.md) for the full brainstorm, research references, scope
-decisions, and (section 10) what it can and cannot simulate yet — this file is
-the quick-reference summary.
+A lens and telescope simulator that joins exact 3D ray tracing with Fourier-optics diffraction in one pipeline (ray trace, optical path difference, pupil function, FFT), validated by 67 tests against analytic results and an independent ray tracer.
 
-## What it does and why
+![Traced ray layouts: an f/5 singlet showing chromatic and spherical aberration at the focus, and a folded 200 mm f/5 Newtonian telescope](assets/ray_layout.png)
 
-Traces real (non-paraxial) 3D rays through spherical/parabolic/conic
-lens/mirror systems — including tilted and decentered surfaces — to get spot
-diagrams and aberrations (spherical, coma, astigmatism, chromatic), then
-extracts the wavefront error across the exit pupil on a true reference sphere
-and Fourier-transforms it to get the diffraction PSF and MTF, including central
-obstructions and spider vanes for reflector telescopes. The two halves share
-one pipeline (ray trace → OPD → pupil function → FFT), which is also how
-professional lens design tools work. The ray tracer and the FFT also run on
-the GPU (CUDA kernel, cuFFT).
+## Overview
 
-## Scope and known limitations
+Geometric optics tells you where rays go; wave optics tells you what the image actually looks like. This project does both from the same model. It traces real (non-paraxial) rays through spherical, conic, plane and freeform surfaces, with dispersion from Sellmeier glass data and tilted or decentered elements. It then measures the wavefront error across the exit pupil against a true reference sphere and Fourier-transforms the pupil function to get the point spread function (PSF) and modulation transfer function (MTF). Central obstructions and spider vanes enter as pupil masks.
 
-Rotationally-symmetric prescriptions (spheres/parabolas/conics/planes) with
-optional per-surface tilt and decenter; exact 3D (skew) rays; multi-wavelength
-dispersion; point objects at infinity or at finite distance, any field angle;
-an aperture stop anywhere in the system (iterative ray aiming); the full
-ray-trace → diffraction pipeline, plus near-field / Fresnel / through-focus
-propagation (angular spectrum).
+The same pipeline is how professional lens design tools work. Here every stage is written from scratch in NumPy, and the ray tracer and FFT also run on the GPU (a CUDA kernel compiled through NVRTC, plus cuFFT).
 
-Spectacle lenses: freeform (polynomial / gridded-sag) surfaces, a simplified
-progressive-addition surface, and as-worn sphere/cylinder maps over gaze
-direction (`ophthalmic.py`). The eye is modeled geometrically (pupil, center of
-rotation), not optically.
+## Results
 
-Not supported (DESIGN.md sections 4 and 10): an optical eye model (retina,
-accommodation), optimized/commercial progressive designs, freeform surfaces on
-the GPU, non-sequential stray-light tracing, vectorial /
-polarization effects, coatings, tolerancing beyond explicit tilt/decenter.
-Obstructions (a Newtonian's secondary shadow, spider vanes) are pupil masks,
-not traced shadows. This targets specific validated cases, not CAD-grade
-robustness.
+**Diffraction through a real telescope.** A 200 mm f/5 Newtonian traced through its folded light path. On axis the parabola is perfect (0.00 waves RMS) and the image is an Airy pattern; the secondary mirror and a 4-vane spider add diffraction spikes; 0.1 degrees off axis, coma (0.27 waves RMS) smears the core.
 
-## Structure
+![Newtonian PSF: clear aperture, with secondary and spider, and 0.1 degrees off-axis](assets/newtonian_psf.png)
 
+**Aberrations.** Ray fans at three wavelengths for an f/5 singlet and an f/10 achromatic doublet, both 100 mm focal length (note the different vertical scales). For the same focal length, the doublet's F–C focal shift is at least 20 times smaller than the singlet's (checked in `test_doublet.py` at 60, 100 and 250 mm).
+
+![Chromatic and spherical aberration ray fans, singlet vs. doublet](assets/chromatic_singlet_vs_doublet.png)
+
+**MTF**, from the FFT of the PSF, against the closed-form diffraction limit: what a central obstruction, spherical aberration and coma cost in contrast.
+
+![MTF curves: diffraction limit, obstruction, and aberrated systems](assets/mtf_comparison.png)
+
+**Near-field propagation.** Angular-spectrum propagation of the field behind a circular aperture from the Fresnel regime (Fresnel number 11) to the Fraunhofer regime (0.14), and a through-focus PSF of an f/10 singlet.
+
+![Fresnel to Fraunhofer propagation and through-focus PSF](assets/propagation_demo.png)
+
+**Spectacle lenses.** A simplified +3.0 D / +2.0 D progressive-addition lens evaluated as worn: mean sphere and unwanted astigmatism over the wearer's gaze directions, at distance and at 40 cm.
+
+![Progressive lens as-worn sphere and astigmatism maps](assets/progressive_lens_maps.png)
+
+### Validation
+
+All 67 tests pass (RTX 3050 Ti laptop, g++ 13.2 via MSYS2). The checks behind the numbers above include:
+
+| Check | Agreement |
+|---|---|
+| Singlet and doublet ray crossings vs. the independent [`rayoptics`](https://github.com/mjhoptics/ray-optics) tracer | about 1e-6 mm, 3 wavelengths, several heights |
+| Parabola off-axis coma vs. Seidel theory $3\theta/(16N^2)\,f$ | about 1% |
+| Circular-aperture MTF vs. the analytic formula | within 0.02 |
+| Oblique spectacle power vs. Coddington's equations | 4e-4 D at 30 degrees |
+| Angular spectrum vs. Gaussian-beam width, Poisson spot, Talbot distance | exact Talbot distance; energy conserved |
+| C++ and CUDA tracers vs. the NumPy tracer (double precision) | below 1e-9 mm (observed 3e-13 mm) |
+
+The full test-by-test list is in [DESIGN.md](DESIGN.md) section 8 and in `python/tests/`.
+
+**GPU** (`gpu_benchmark.py`, laptop RTX 3050 Ti, including host-device copies): 2M rays at 8.6 Mrays/s in double precision vs. 0.74 Mrays/s in NumPy (about 12x); a 2048² pupil FFT in 32 ms vs. 508 ms (about 16x).
+
+## How it works
+
+Each stage hands the next a plain data object, so the diffraction code never needs to know whether the system was a lens, a folded telescope or a spectacle lens:
+
+```mermaid
+flowchart LR
+    sys["systems.py<br/>singlet, doublet, Newtonian"] -->|OpticalSystem| rt["raytrace.py<br/>trace_bundle"]
+    mat["materials.py<br/>Sellmeier glass"] -->|"n(λ)"| rt
+    surf["surfaces.py<br/>conic, plane, freeform"] -->|"intersect, normal"| rt
+    rt -->|"hit points, OPL"| wf["wavefront.py<br/>OPD on reference sphere"]
+    wf -->|"pupil OPD map"| dif["diffraction.py<br/>pupil function, FFT"]
+    dif -->|PSF| mtf["MTF"]
+    dif -->|"pupil field"| prop["propagation.py<br/>angular spectrum"]
+    rt -->|"rays per gaze"| oph["ophthalmic.py<br/>as-worn power maps"]
+    gpu["gpu.py<br/>CUDA tracer, cuFFT"] -.->|same results| rt
 ```
-DESIGN.md                research, scope, architecture, validation, roadmap
-python/
-  optics/
-    surfaces.py           conic/plane + freeform (polynomial, gridded) surfaces, tilt, decenter (vectorized)
-    materials.py          glass dispersion (Sellmeier)
-    raytrace.py           sequential 3D tracer (Snell's law, vectorized over rays)
-    wavefront.py          OPD on a true reference sphere, 2D, any field angle
-    diffraction.py        pupil function -> FFT -> PSF / MTF, masks, analytic references
-    ophthalmic.py         as-worn lens power over gaze, progressive surface/lens builder
-    propagation.py        angular-spectrum propagation (near/far field), through-focus PSF
-    systems.py            singlet, achromatic doublet, folded Newtonian
-    gpu.py                CuPy/NVRTC GPU tracer, cuFFT PSF, native exchange format
-  tests/                  43 validation tests
-  scripts/                demos: spot, PSF, Newtonian, MTF, chromatic, GPU benchmark
-data/glass_catalog/      Sellmeier coefficients (N-BK7, N-F2, F2, N-SF5) with sources
-cuda/                    optics_trace.h: one C++ source = host build + CUDA kernel
-assets/                  demo output images
-```
 
-## Key design decisions with tradeoffs
+The wavefront stage measures the optical path difference (OPD) of every ray relative to the chief ray on a sphere centered on the image point, sampled in exit-pupil coordinates. That choice means fold mirrors, pupil distortion and vignetting need no special cases. The PSF is then the squared magnitude of the Fourier transform of the pupil function
 
-- **Exact ray tracing, not paraxial + Seidel coefficients** — more work up
-  front, but aberrations are a consequence of correct geometry. Seidel theory
-  is used as an *independent cross-check* (the parabola's coma matches
-  3θ/(16N²)·f to ~1%).
-- **Scalar diffraction (Fraunhofer/FFT), not vectorial** — standard for NA well
-  below ~0.7 (all target systems); trades accuracy at high NA we do not need.
-- **True reference sphere, exit-pupil resampling** — the wavefront is measured
-  against a sphere centered on the image point, in exit-pupil coordinates, so
-  pupil distortion, fold mirrors and vignetting need no special cases.
-- **Python first, CUDA second** — physics validated on the CPU before the GPU
-  port; the GPU kernel is the same source as the C++ reference and is tested
-  against the NumPy tracer.
-- **Obstructions as masks** — simple and exact for the diffraction stage, at
-  the cost of not tracing the secondary's actual shadow.
+$$P(x, y) = A(x, y)\, e^{\,i\, 2\pi\, W(x, y)}, \qquad \mathrm{PSF} = \left|\mathcal{F}\{P\}\right|^2, \qquad \mathrm{MTF} = \left|\mathcal{F}\{\mathrm{PSF}\}\right|,$$
 
-## How to validate/reproduce
+where $A$ is the aperture mask (including obstructions and spider vanes) and $W$ is the OPD in waves. Diffraction is scalar (Fraunhofer via FFT, near field via the angular spectrum), which is accurate for the numerical apertures used here.
+
+Design notes, research references, the capability matrix and the roadmap are in [DESIGN.md](DESIGN.md); the GPU port is described in [cuda/README.md](cuda/README.md).
+
+## Quickstart
+
+Requirements: Python 3.10 or newer. Optional: an NVIDIA GPU with CUDA 12 for the GPU tests, g++ for the C++ reference build.
 
 ```sh
 cd python
-python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"    # Linux/macOS: .venv/bin/pip
-.venv/Scripts/python -m pytest -v                                   # 67 tests
-# optional extras: GPU tests / benchmark, live rayoptics cross-check
-.venv/Scripts/pip install "cupy-cuda12x[ctk]" rayoptics
+python -m venv .venv
+.venv/Scripts/pip install -e ".[dev]"      # Linux/macOS: .venv/bin/pip
+.venv/Scripts/python -m pytest -q           # 67 tests
+.venv/Scripts/python scripts/layout_demo.py # writes assets/ray_layout.png
 ```
 
-Tests skip cleanly when their optional toolchain is missing (g++ for the C++
-build, CuPy + a CUDA device for the GPU tests, rayoptics for the live
-cross-check). All 67 ran (none skipped) on the development machine
-(RTX 3050 Ti, g++ 13.2 via MSYS2).
+Optional extras: `pip install -e ".[gpu]"` (CuPy) and `pip install -e ".[crosscheck]"` (`rayoptics`). Tests that need a missing toolchain skip cleanly.
 
-| Test file | What it validates against |
-|---|---|
-| `test_materials.py` | N-BK7 Sellmeier reproduces published nd; normal dispersion |
-| `test_raytrace.py` | self-consistent paraxial focus; singlet marginal ray focuses short; blue short of red; parabola has zero on-axis spherical aberration and growing off-axis blur |
-| `test_crosscheck_rayoptics.py` | singlet and doublet axis crossings vs. the independent `rayoptics` tracer (~1e-6 mm), 3 wavelengths × several heights |
-| `test_doublet.py` | traced EFL = requested f; F–C focal shift ≥20× smaller than the singlet; diffraction-limited at f/10 |
-| `test_wavefront.py` | zero on-axis parabola OPD; image NA = 1/(2F#); **Seidel coma 3θ/(16N²)·f**; FFT PSF centroid = geometric ray centroid; reference-radius insensitivity; pupil area |
-| `test_tilt_decenter.py` | 45° flat folds the beam; mirror tilt deviates 2α; decenter = pure translation; tilt breaks y- but preserves x-symmetry; folded Newtonian focus/chief ray; fold leaves aberrations unchanged; secondary vignettes at large field |
-| `test_propagation.py` | angular spectrum vs. Gaussian-beam w(z), Fresnel zones behind a circular aperture, Poisson spot, exact Talbot distance, energy conservation; through-focus axial intensity vs. sinc²(u/4) |
-| `test_stop_finite.py` | aiming hits stop points to 1e-7 mm; on-axis aberration independent of stop position, off-axis not; finite-object image distance vs. `rayoptics`; Newton's x' = f²/x limit; spherical mirror images its center of curvature with zero aberration |
-| `test_ophthalmic.py` | freeform = conics to 1e-12; polynomial gradients; progressive surface power profile and **Minkwitz astigmatism** (2\|c'(y)x\|); central as-worn power = paraxial 1/(BFL−d); **oblique and finite-distance power vs. Coddington's equations** (4e-4 D at 30°); mirror symmetry; addition and unwanted astigmatism of the progressive vs. a spherical reference |
-| `test_diffraction.py` | Airy pattern, Rayleigh criterion, obstruction moves energy into rings |
-| `test_mtf.py` | MTF(0)=1, **analytic circular-aperture MTF** to 0.02, cutoff 1/(λF#), obstruction lowers mid-frequency contrast, singlet vs doublet, coma splits the two axes |
-| `test_gpu_port.py` | C++ and CUDA (double) tracers = NumPy to 1e-9 on 5 systems; float32 close; cuFFT PSF = NumPy PSF |
+Each figure above has a demo script in `python/scripts/`: `layout_demo.py`, `newtonian_demo.py`, `chromatic_demo.py`, `mtf_demo.py`, `propagation_demo.py`, `progressive_demo.py`, plus `psf_demo.py` and `gpu_benchmark.py`.
 
-Demos (`python/scripts/`, write PNGs to `assets/`): `spot_diagram.py`,
-`progressive_demo.py` (as-worn sphere/astigmatism maps of a +3.0/+2.0 D progressive), `propagation_demo.py` (Fresnel → Fraunhofer, through-focus), `psf_demo.py` (singlet PSF vs Airy), `newtonian_demo.py` (rings, spider
-spikes, coma through the folded path), `mtf_demo.py`, `chromatic_demo.py`
-(singlet vs doublet ray fans), `gpu_benchmark.py` (~12× over NumPy on 2M
-rays, ~16× for the 2048² FFT, on the dev laptop GPU).
+## Project layout
 
-## Open questions / next steps
+```text
+python/
+  optics/      surfaces, materials, ray tracer, wavefront, diffraction, propagation, ophthalmic, systems, GPU backend
+  tests/       validation tests (analytic results, rayoptics cross-check, GPU vs. NumPy)
+  scripts/     demos that write the figures in assets/
+cuda/          optics_trace.h: one C++ source for the host reference and the CUDA kernel
+data/          glass catalog (Sellmeier coefficients with sources)
+assets/        figures used in this README
+DESIGN.md      research, scope, architecture, validation targets, roadmap
+```
 
-Full discussion in DESIGN.md section 10. Done since the first roadmap:
-angular-spectrum propagation, aperture stop with ray aiming, finite object
-distance, freeform surfaces, as-worn power maps for progressive lenses. Next:
+## Limitations
 
-1. **Optical eye model** (Navarro / Liou-Brennan, accommodation) behind the
-   lens: retinal PSF per gaze direction and a through-the-lens vision
-   simulation; astigmatism-axis (TABO) convention and torsion.
-2. **Progressive design, not just evaluation**: an optimizer on the freeform
-   sag (balance unwanted astigmatism vs. corridor length/width) using the fast
-   forward model; compare against commercial-style target maps.
-3. Aspheric polynomial terms (Schmidt plate, aspheric lenses), traced baffles
-   instead of pupil masks, polychromatic PSF/MTF, afocal output for eyepieces.
-4. Hybrid ray -> wave propagation to a near plane (feeding the traced wavefront
-   to `angular_spectrum`), e.g. dust/baffle shadows near the focus.
-5. Freeform surfaces in the GPU kernel; build `optics_trace.cu` with nvcc
-   (not possible on the dev machine, which has no nvcc/MSVC — the same source
-   runs through NVRTC instead).
+- Surfaces are rotationally symmetric conics or planes (with optional tilt and decenter), plus polynomial and gridded freeform surfaces. There are no aspheric polynomial terms yet, and freeform surfaces are CPU only.
+- Diffraction is scalar: no polarization or vectorial effects, and no coatings. Fine below a numerical aperture of about 0.7, which covers every system here.
+- Obstructions are pupil masks, not traced shadows. There's no non-sequential (stray-light) tracing.
+- The progressive lens is a simplified model, not an optimized commercial design, and the eye is geometric only (pupil and center of rotation, no retina or accommodation).
+- The CUDA kernel runs through NVRTC; the `nvcc` build of `cuda/optics_trace.cu` exists but has not been compiled, since the development machine has no `nvcc`.
+- PSF and MTF are monochromatic.
+
+Next steps (DESIGN.md section 10): an optical eye model behind the spectacle lens, an optimizer for progressive designs, aspheric terms, and polychromatic PSF/MTF.
+
+## References
+
+- E. Hecht, *Optics* (5th ed.); M. Born and E. Wolf, *Principles of Optics*: ray optics, aberrations, scalar diffraction.
+- J. W. Goodman, *Introduction to Fourier Optics*: Fourier optics, angular spectrum.
+- [ray-optics](https://github.com/mjhoptics/ray-optics) by Michael Hayford: independent tracer used for cross-checks.
+- Glass data: SCHOTT catalog Sellmeier coefficients via [refractiveindex.info](https://refractiveindex.info/); sources are listed per glass in `data/glass_catalog/`.
+
+## License
+
+No license has been chosen yet.
