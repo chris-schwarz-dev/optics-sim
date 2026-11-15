@@ -404,3 +404,56 @@ The existing separation of `surfaces / materials / raytrace / wavefront /
 diffraction / systems` already follows this; the next structural change
 would be moving the named example systems into an `apps/` (or `systems/`)
 package as the application layers grow.
+
+## 11. Camera-lens layer (`optics.imaging`) and desktop app (2026-11-14)
+
+Goal: interactive simulations of real camera lenses: Micro Four Thirds
+9 mm f/1.7, 12-100 f/4 and 40-150 f/2.8. Zoom, focus and aperture are live
+controls, and the outputs cover first-order optics, geometric aberrations,
+diffraction PSF/MTF and image simulation. This follows the §10.4 plan of an
+application layer on top of the physics engine.
+
+**Modules** (`python/optics/imaging/`)
+
+| Module | Role |
+|---|---|
+| `prescription.py` | `Lens` loads JSON in patent layout (surfaces, variable gaps, zoom table). `LensState(zoom, distance, F#)` becomes a `LensConfig` with an `OpticalSystem`, a fixed sensor plane and first-order data. Zoom gaps use PCHIP in log(EFL). Focus solves the focus-group movement so the paraxial image lands on the sensor; this also acts as the zoom-tracking cam. Aperture sets the stop radius from the infinity F-number. |
+| `paraxial.py` | ynu trace: EFL, BFL, FFL, principal planes, entrance and exit pupils (the stop imaged through the front and rear groups), F#, working F#, magnification. |
+| `rays.py` | Fields given by sensor image height (secant solve on the real chief ray). Stop-normalized pupil coordinates. Aiming starts from the paraxial entrance pupil, which matters for retrofocus lenses. |
+| `analysis.py` | Spot diagrams, ray fans, field curves (real-ray Coddington), distortion, lateral and longitudinal colour, relative illumination, wavefronts on the sensor plane, polychromatic PSF resampled onto the sensor, MTF (field, through-focus, optional pixel aperture). |
+| `image_sim.py` | Scene goes through distortion remap, per-channel polychromatic PSFs at a few radii (rotated, bilinearly blended between tiles), then relative illumination. Gives a full-sensor preview plus native-pitch crops. |
+| `layout.py` | Cross-section with true asphere profiles and aimed ray bundles. |
+| `design.py` | Stand-in lens design: thin-lens zoom layout, thick-group conversion, a multi-configuration damped-least-squares optimizer on real rays, and clear-aperture sizing. |
+
+Engine additions:
+- `surfaces.EvenAsphereSurface`
+- `materials.ModelGlass`, a Conrady fit to nd/vd/P_gF, about 5-30x closer to Sellmeier than a 3-term Cauchy over the g-C range
+- `compute_wavefront(..., image_plane_z=)`, which references the wave to a fixed detector
+- `_compute(launch=)`, which reuses aimed rays across wavelengths
+
+**Lens data.** The production prescriptions are not public. Patent numerical
+examples are the standard proxy, but they could not be fetched automatically
+(the patent sites need JavaScript or block bots). The shipped lenses are
+therefore stand-in designs made here to each lens's published spec; see
+`data/lenses/README.md`. Patent data drops into the same JSON format.
+
+**Validation** (`tests/test_asphere.py`, `test_paraxial.py`, `test_imaging.py`)
+- Asphere sag and gradient match the closed form and finite differences. Intersections match an independent XY-polynomial surface to 1e-9 mm.
+- Paraxial EFL and BFL match the thick-lens formula, Newton's equation `x x' = -f^2` and a real near-axis ray. The entrance pupil matches the stop imaged backwards through a reversed front group.
+- ModelGlass matches SCHOTT Sellmeier data to <= 8e-5 over 436-656 nm (dense flint), and to 5e-6 for crown glass.
+- Focus: the paraxial image lands on the sensor for every state. Aimed rays hit the requested stop points to 1e-7 mm.
+- On-axis MTF at f/16 is within 0.02 of the closed-form diffraction-limited MTF.
+- Relative illumination agrees with a Monte Carlo irradiance count (uniform Lambertian sky, flux counted in a sensor box) to about 0.3%, and with cos^4 for a stop at a thin lens.
+- A uniform scene renders as the relative illumination only. PSF tables are normalized.
+
+**Bugs found while building this** (each now has a regression test)
+1. **Far-sheet intersection** (`surfaces._conic_intersect_local` and the CUDA/C++ kernel). The nearest forward root inside the clear aperture can lie on the *far* sheet of a sphere when a ray starts more than 2|R| in front of a surface concave toward it. That happened with long zoom gaps and the provisional unbounded apertures of the design stage. Fix: accept only roots with `c z >= 0` and `(1+k) c z <= 1`. The tolerance is 1e-6, because a 1e-12 tolerance rejected vertex hits of rays launched 1e6 mm away. The C++/CUDA port test had kept passing only because both implementations shared the bug.
+2. **Relative-illumination cone.** Taking the cone from the rays' own final directions is wrong where the field is curved: those rays converge on an image point off the sensor, which gave RI above 1 for a singlet. The cone must run from the exit pupil to the sensor point. This was caught by comparing with the Monte Carlo flux count.
+3. **PSF window truncation.** A fixed 64 um PSF window cut off the tails of an f/16 PSF and lifted the low-frequency MTF by 0.02. PSF sampling now scales with lambda*N.
+
+**Design lessons (stand-ins).** Three things were needed beyond focal lengths and back focus:
+- The thin-lens zoom layout must limit bundle sizes. Unconstrained, the 12-100's entrance pupil sat 405 mm behind the front element at tele.
+- The merit function must use the real (aimed) pupil, not the paraxial one. Wide-angle pupils grow off-axis, and the paraxial pupil hid badly aberrated rim rays.
+- The merit needs enough fields (7). With only 4, field curvature oscillated between the sample fields.
+
+**App** (`python/lensapp`, `python -m lensapp`). Built on Qt via qtpy, using PyQt5 on Anaconda-based Pythons. PySide6 6.12 needs MSVC runtime 14.4x, while Anaconda's python.exe loads 14.27. Sliders update the layout and first-order readout live. The aberration and PSF/MTF tabs recompute in a worker thread after the controls settle; stale results are dropped. The image-simulation tab renders on demand.

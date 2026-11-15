@@ -90,27 +90,66 @@ Optional extras: `pip install -e ".[gpu]"` (CuPy) and `pip install -e ".[crossch
 
 Each figure above has a demo script in `python/scripts/`: `layout_demo.py`, `newtonian_demo.py`, `chromatic_demo.py`, `mtf_demo.py`, `propagation_demo.py`, `progressive_demo.py`, plus `psf_demo.py` and `gpu_benchmark.py`.
 
+## Camera lens simulator
+
+`python/lensapp` is an interactive desktop app for Micro Four Thirds camera lenses. There are sliders for zoom, focus distance and aperture. Every change re-traces the lens and updates:
+
+- **Layout:** the cross-section with aimed ray bundles, plus first-order data (EFL, F-number and working F-number, pupils, magnification, field of view, focus travel).
+- **Elements:** what every lens element does. Each element gets its shape, focal length and share of the lens's power, its glass type and why that glass is used, any aspheric surfaces, its group's role (front collector, variator, focus group…) and how far that group moves when zooming and focusing. A matrix of third-order (Seidel) contributions shows which element creates each aberration and which one cancels it.
+- **Aberrations:** spot diagrams, ray fans, field curvature and astigmatism, distortion, lateral and longitudinal colour, relative illumination.
+- **PSF/MTF:** polychromatic PSFs on the sensor plane, MTF against frequency and field, through-focus MTF, and an optional pixel-aperture MTF.
+- **Image simulation:** a test chart or your own photo seen through the lens. The blur varies across the field, and distortion and vignetting are applied. You get a full-frame preview plus 100% crops at the centre, mid-field and corner.
+
+Run it with `lens-simulator.bat` in the repository root, or:
+
+```sh
+cd python
+.venv/Scripts/pip install -e ".[app]"      # qtpy, PyQt5, Pillow
+.venv/Scripts/python -m lensapp
+```
+
+![Lens simulator](assets/lensapp_layout.png)
+
+**The lenses are stand-ins, not the real products.** `data/lenses/` holds three lenses designed in this project to the published specifications of:
+
+- a 9 mm f/1.7 wide-angle prime
+- a 12–100 mm f/4 standard zoom
+- a 40–150 mm f/2.8 telephoto zoom
+
+Each one matches its product in focal range, F-number, rough element count and focusing scheme. The glasses are generic nd/vd types. They are not prescriptions from the manufacturers and do not reproduce the real lenses' measured performance.
+
+The scripts in `python/scripts/design_*.py` produce them in four steps:
+1. a thin-lens zoom layout;
+2. conversion to thick groups;
+3. a damped-least-squares optimization on real rays over all zoom and focus states;
+4. sizing the clear apertures from traced rays.
+
+A patent example prescription can replace any of them, using the same JSON schema (see [data/lenses/README.md](data/lenses/README.md)).
+
 ## Project layout
 
 ```text
 python/
   optics/      surfaces, materials, ray tracer, wavefront, diffraction, propagation, ophthalmic, systems, GPU backend
+  optics/imaging/  camera lenses: prescriptions with zoom/focus, paraxial solver, analyses, image simulation, lens design
+  lensapp/     the interactive lens simulator (Qt + matplotlib)
   tests/       validation tests (analytic results, rayoptics cross-check, GPU vs. NumPy)
   scripts/     demos that write the figures in assets/
 cuda/          optics_trace.h: one C++ source for the host reference and the CUDA kernel
-data/          glass catalog (Sellmeier coefficients with sources)
+data/          glass catalog (Sellmeier coefficients with sources), camera lens prescriptions
 assets/        figures used in this README
 DESIGN.md      research, scope, architecture, validation targets, roadmap
 ```
 
 ## Limitations
 
-- Surfaces are rotationally symmetric conics or planes (with optional tilt and decenter), plus polynomial and gridded freeform surfaces. There are no aspheric polynomial terms yet, and freeform surfaces are CPU only.
+- Surfaces are rotationally symmetric conics, even aspheres or planes (with optional tilt and decenter), plus polynomial and gridded freeform surfaces. Aspheres and freeform surfaces are CPU only.
 - Diffraction is scalar: no polarization or vectorial effects, and no coatings. Fine below a numerical aperture of about 0.7, which covers every system here.
 - Obstructions are pupil masks, not traced shadows. There's no non-sequential (stray-light) tracing.
 - The progressive lens is a simplified model, not an optimized commercial design, and the eye is geometric only (pupil and center of rotation, no retina or accommodation).
 - The CUDA kernel runs through NVRTC; the `nvcc` build of `cuda/optics_trace.cu` exists but has not been compiled, since the development machine has no `nvcc`.
-- PSF and MTF are monochromatic.
+- The core PSF and MTF are monochromatic; the camera-lens layer (`optics/imaging`) sums them over wavelength.
+- The camera lenses are stand-in designs (see above). Their glasses use a model dispersion fitted to nd, vd and the normal line, not catalogue data.
 
 Next steps (DESIGN.md section 10): an optical eye model behind the spectacle lens, an optimizer for progressive designs, aspheric terms, and polychromatic PSF/MTF.
 

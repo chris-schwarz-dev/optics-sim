@@ -1,0 +1,221 @@
+{
+ "id": "wide_9mm_f17",
+ "name": "9 mm f/1.7 ultra-wide prime (stand-in design)",
+ "models_lens": "Panasonic Leica DG Summilux 9mm f/1.7 ASPH. (H-X09)",
+ "source": {
+  "type": "stand-in design",
+  "script": "python/scripts/design_wide9.py",
+  "notes": "Designed in this repo to the published spec; not the production prescription."
+ },
+ "disclaimer": "Stand-in design to the lens's published specification, not the manufacturer's prescription. Aberrations are representative of the lens type only.",
+ "conic_convention": "k",
+ "sensor_mm": [
+  17.3,
+  13.0
+ ],
+ "min_focus_mm": 95.0,
+ "surfaces": [
+  {
+   "r": 36.87387714917218,
+   "d": 7.999957567533305,
+   "nd": 1.804,
+   "vd": 46.58,
+   "glass": "lanthanum dense crown",
+   "sd": 19.319
+  },
+  {
+   "r": 10.628958006973068,
+   "d": 3.794154620332413,
+   "sd": 10.298
+  },
+  {
+   "r": 18.16789310597926,
+   "d": 2.5144322427309644,
+   "nd": 1.58313,
+   "vd": 59.38,
+   "glass": "moldable crown",
+   "asph": {
+    "k": 0.0,
+    "A4": 0.000376018558701012,
+    "A6": -2.873379315911645e-06
+   },
+   "sd": 9.987
+  },
+  {
+   "r": 9.96127078098472,
+   "d": 5.458364585748185,
+   "asph": {
+    "k": 0.0,
+    "A4": 0.0005202965967816038,
+    "A6": -8.73241733452494e-06
+   },
+   "sd": 8.726
+  },
+  {
+   "r": -34.42377715050451,
+   "d": 1.4092516939012187,
+   "nd": 1.84666,
+   "vd": 23.78,
+   "glass": "dense flint",
+   "sd": 8.595
+  },
+  {
+   "r": -19.712935597577086,
+   "d": 5.941378186673745,
+   "sd": 8.569
+  },
+  {
+   "r": "inf",
+   "d": 3.076573011350245,
+   "stop": true
+  },
+  {
+   "r": 27.588146895771548,
+   "d": 0.7809820851990917,
+   "nd": 1.84666,
+   "vd": 23.78,
+   "glass": "dense flint",
+   "sd": 7.354
+  },
+  {
+   "r": 25.98041916079425,
+   "d": 1.3185635031078557,
+   "nd": 1.59522,
+   "vd": 67.73,
+   "glass": "ED (phosphate crown)",
+   "sd": 7.487
+  },
+  {
+   "r": 66.61175154092102,
+   "d": "DF",
+   "sd": 7.654
+  },
+  {
+   "r": 38.01911472939745,
+   "d": 5.342702149117317,
+   "nd": 1.72916,
+   "vd": 54.68,
+   "glass": "lanthanum crown",
+   "sd": 10.969
+  },
+  {
+   "r": -21.802840858094857,
+   "d": 0.10000001014024944,
+   "sd": 11.128
+  },
+  {
+   "r": -50.61013533293761,
+   "d": 4.700361505566566,
+   "nd": 1.497,
+   "vd": 81.54,
+   "pgf": 0.5375,
+   "glass": "ED (fluor crown)",
+   "sd": 10.811
+  },
+  {
+   "r": -13.69707928984984,
+   "d": 0.785197531835677,
+   "nd": 1.80518,
+   "vd": 25.42,
+   "glass": "dense flint",
+   "sd": 10.761
+  },
+  {
+   "r": 180.34669782442379,
+   "d": 0.10003191596142866,
+   "sd": 11.638
+  },
+  {
+   "r": 32.461230144012404,
+   "d": 4.921590195080867,
+   "nd": 1.6935,
+   "vd": 53.18,
+   "glass": "moldable lanthanum crown",
+   "sd": 12.311
+  },
+  {
+   "r": -21.9286015875921,
+   "d": "BF",
+   "asph": {
+    "k": 0.0,
+    "A4": 8.646204386009203e-05,
+    "A6": -3.556537827696073e-08
+   },
+   "sd": 12.325
+  },
+  {
+   "r": "inf",
+   "d": 3.06855430160359,
+   "nd": 1.5168,
+   "vd": 64.17,
+   "glass": "sensor cover / filter stack",
+   "sd": 11.553
+  },
+  {
+   "r": "inf",
+   "d": 1.534277150801795,
+   "sd": 11.434
+  }
+ ],
+ "zoom": {
+  "efl": [
+   9.0
+  ],
+  "fno": [
+   1.7
+  ],
+  "gaps": {
+   "BF": [
+    19.178464385022437
+   ],
+   "DF": [
+    0.10000548656098363
+   ]
+  }
+ },
+ "focus": {
+  "group": {
+   "BF": 1.0,
+   "DF": -0.7999999999999999
+  },
+  "note": "floating focus: the block moves forward, gap DF changes in proportion"
+ },
+ "design_vignetting": {
+  "0.8": 0.9,
+  "1.0": 0.7
+ },
+ "groups": [
+  {
+   "name": "G1 front negative group (E1-E3)",
+   "surfaces": [
+    0,
+    5
+   ],
+   "role": "The diverging front of the retrofocus (inverted telephoto) layout. Its negative menisci take in the very wide field and hand the rest of the lens a much narrower bundle, and they move the rear principal plane behind the glass, so the lens can sit far from the sensor (long back focus) although its focal length is only 9 mm. The menisci are bent around the stop so the steep field rays meet them nearly at normal incidence. This group creates most of the barrel distortion; the aspheric E2 limits it."
+  },
+  {
+   "name": "G2 floating doublet (E4-E5)",
+   "surfaces": [
+    6,
+    9
+   ],
+   "role": "Aperture stop and the first cemented doublet. When focusing close, the air gap behind it (DF) closes while the whole lens moves forward (floating focus): changing the spacing re-balances field curvature and astigmatism, which a wide-angle lens loses badly at close range if it only moves as one block."
+  },
+  {
+   "name": "G3 rear positive group (E6-E9)",
+   "surfaces": [
+    10,
+    16
+   ],
+   "role": "The converging main group that forms the image. Its ED/flint cemented doublet corrects axial and lateral colour; the aspheric last element flattens the field and keeps the chief rays from striking the sensor at steep angles (digital sensors lose light at oblique incidence)."
+  },
+  {
+   "name": "Sensor stack",
+   "surfaces": [
+    17,
+    18
+   ],
+   "role": "Cover glass and filters in front of the sensor."
+  }
+ ]
+}

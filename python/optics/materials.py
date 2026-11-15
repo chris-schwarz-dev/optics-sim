@@ -15,6 +15,8 @@ import math
 import os
 from dataclasses import dataclass
 
+import numpy as np
+
 
 @dataclass
 class SellmeierGlass:
@@ -63,3 +65,60 @@ def load_glass_catalog(path: str = _CATALOG_DIR) -> dict:
 FRAUNHOFER_F_UM = 0.4861
 FRAUNHOFER_D_UM = 0.5876
 FRAUNHOFER_C_UM = 0.6563
+
+
+# g line (435.8 nm), used for the partial dispersion P_gF.
+FRAUNHOFER_G_UM = 0.43583
+
+# exact line wavelengths used to define catalog nd, vd, P_gF (d: He 587.5618 nm,
+# F: H 486.1327 nm, C: H 656.2725 nm, g: Hg 435.8343 nm)
+_LINE_D, _LINE_F, _LINE_C, _LINE_G = 0.5875618, 0.4861327, 0.6562725, 0.4358343
+
+
+def normal_line_pgf(vd: float) -> float:
+    """P_gF of a "normal" glass with Abbe number vd: the SCHOTT normal line
+    through the reference glasses K7 and F2, P_gF = 0.6438 - 0.001682 vd
+    (SCHOTT TIE-29, "Refractive index and dispersion"). Anomalous-dispersion
+    (ED / fluorite-like) glasses lie above it by Delta P_gF."""
+    return 0.6438 - 0.001682 * vd
+
+
+@dataclass
+class ModelGlass:
+    """Glass known only by its catalog numbers -- what lens patents tabulate:
+    nd, vd and optionally theta_gF (= P_gF). The index is Conrady's dispersion
+    formula n(lambda) = A + B/lambda + C/lambda^3.5 (lambda in um; Conrady,
+    MNRAS 1904; see Kingslake, "Lens Design Fundamentals") with A, B, C solved
+    exactly from
+
+        n(d) = nd,   n(F) - n(C) = (nd - 1)/vd,   n(g) - n(F) = P_gF (n(F) - n(C))
+
+    i.e. the model reproduces nd, vd and P_gF identically; with P_gF it
+    fixes the secondary spectrum, the quantity that separates ED glasses from
+    ordinary crowns. Without pgf the normal line (normal_line_pgf) is used.
+    Checked against SCHOTT Sellmeier data for the glasses in
+    data/glass_catalog (tests/test_paraxial.py): |dn| < 1e-5 (crowns) to
+    ~6e-5 (dense flints) over g..C (436-656 nm), up to ~2e-4 at 400 nm --
+    Conrady fits 5-30x better than a 3-term Cauchy form here. Visible only."""
+
+    nd: float
+    vd: float
+    pgf: float = None
+    name: str = ""
+
+    def __post_init__(self):
+        p = self.pgf if self.pgf is not None else normal_line_pgf(self.vd)
+        dfc = (self.nd - 1.0) / self.vd
+        def row(lam):
+            return [1.0, lam ** -1, lam ** -3.5]
+        a = np.array([row(_LINE_D),
+                       np.subtract(row(_LINE_F), row(_LINE_C)),
+                       np.subtract(row(_LINE_G), row(_LINE_F))])
+        b = np.array([self.nd, dfc, p * dfc])
+        self._abc = tuple(float(v) for v in np.linalg.solve(a, b))
+        if not self.name:
+            self.name = f"{self.nd:.5f}/{self.vd:.2f}"
+
+    def index_at(self, wavelength_um: float) -> float:
+        a, b, c = self._abc
+        return a + b / wavelength_um + c * wavelength_um ** -3.5

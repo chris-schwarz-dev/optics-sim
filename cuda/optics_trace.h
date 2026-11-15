@@ -96,6 +96,11 @@ OPT_HD static inline int opt_intersect_local(real c, real k, real semi, real asp
         if (!(t > EPS_T)) continue;
         real x = o[0] + t * d[0], y = o[1] + t * d[1], z = o[2] + t * d[2];
         if (!opt_in_aperture(x, y, semi, aspect)) continue;
+        /* only the sheet through the vertex: c z >= 0 and (1+k) c z <= 1
+         * (otherwise a ray starting > 2|R| ahead of a surface concave toward
+         * it hits the far side of the sphere first) */
+        real cz = c * z;
+        if (cz < (real)(-1e-6) || ((real)1 + k) * cz > (real)(1 + 1e-6)) continue;
         real nx = c * x, ny = c * y, nz = c * ((real)1 + k) * z - (real)1;
         real inv = (real)1 / sqrt(nx * nx + ny * ny + nz * nz);
         *t_out = t;

@@ -11,6 +11,9 @@ build/
 *.o
 *.obj
 
+# Lens-design checkpoints
+data/lenses/_checkpoints/
+
 # Generated output
 *.png
 *.ppm

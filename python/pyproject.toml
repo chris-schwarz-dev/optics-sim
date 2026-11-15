@@ -13,6 +13,10 @@ dependencies = [
 dev = ["pytest"]
 gpu = ["cupy-cuda12x[ctk]"]
 crosscheck = ["rayoptics"]
+# desktop lens simulator (python -m lensapp); qtpy works with PyQt5 or PySide6.
+# PyQt5 is listed because PySide6 >= 6.6 needs a newer MSVC runtime than some
+# Python distributions (e.g. Anaconda) ship.
+app = ["qtpy", "PyQt5>=5.15", "Pillow"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

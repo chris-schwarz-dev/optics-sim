@@ -148,7 +148,8 @@ def _stop_plane(system):
     return s.vertex_z, np.asarray(s.decenter, dtype=float)
 
 
-def _aim_through_stop(system, wavelength_um, xy, direction, object_point, iterations=12, tol=1e-10):
+def _aim_through_stop(system, wavelength_um, xy, direction, object_point, iterations=12, tol=1e-10,
+                      initial=None):
     """Ray aiming: find launch parameters so that each ray, after refracting
     through the surfaces ahead of the stop, crosses the stop plane at the
     requested (x, y) (relative to the stop center). Newton iteration with a
@@ -157,6 +158,10 @@ def _aim_through_stop(system, wavelength_um, xy, direction, object_point, iterat
     Collimated light (object_point None): the unknown is where the ray crosses
     the first surface's vertex plane, direction fixed. Finite object: the
     unknown is the (slope_x, slope_y) of the ray leaving the object point.
+    `initial` optionally gives the starting launch parameters (N, 2) -- e.g.
+    from the paraxial entrance pupil, which matters for wide-angle /
+    retrofocus lenses where the entrance pupil is far from the first vertex
+    and the default start would miss the front element.
     Returns (origins, directions); rays that cannot be aimed (vignetted ahead
     of the stop) keep their last estimate and are rejected by the full trace."""
     k = system.stop_index
@@ -193,6 +198,8 @@ def _aim_through_stop(system, wavelength_um, xy, direction, object_point, iterat
         hit = pt[:, :2] + t[:, None] * dr[:, :2]
         return np.where(res.valid[:, None], hit, np.nan)
 
+    if initial is not None:
+        p = np.array(initial, dtype=float)
     for _ in range(iterations):
         f0 = stop_hit(p) - target
         if not np.isfinite(f0).any() or np.nanmax(np.abs(f0)) < tol:
@@ -208,14 +215,16 @@ def _aim_through_stop(system, wavelength_um, xy, direction, object_point, iterat
 
 
 def _compute(system, wavelength_um, direction, sample_xy, ref_radius=None, paraxial_fraction=1e-3,
-             object_point=None):
+             object_point=None, image_plane_z=None, launch=None):
     a = pupil_radius(system)
     delta = paraxial_fraction * a
     ring = np.array([[delta * math.cos(t), delta * math.sin(t)]
                      for t in np.linspace(0, 2 * math.pi, 8, endpoint=False)])
     all_xy = np.vstack([[0.0, 0.0], ring, sample_xy])      # [chief, paraxial ring, samples]
 
-    if system.stop_index is not None:
+    if launch is not None:
+        origins, dirs = launch
+    elif system.stop_index is not None:
         origins, dirs = _aim_through_stop(system, wavelength_um, all_xy, direction, object_point)
     elif object_point is None:
         origins = collimated_origins(system, all_xy[:, 0], all_xy[:, 1], direction)
@@ -234,6 +243,10 @@ def _compute(system, wavelength_um, direction, sample_xy, ref_radius=None, parax
     q = _ls_ray_intersection(res.final_point[para][ok], res.final_dir[para][ok])
 
     chief_p, chief_d = res.final_point[0], res.final_dir[0]
+    if image_plane_z is not None:
+        # fixed detector: reference the wave to where the chief ray meets the
+        # sensor plane, so focus error shows up in the OPD as defocus
+        q = chief_p + (image_plane_z - chief_p[2]) / chief_d[2] * chief_d
     if (q - chief_p) @ chief_d <= 0:
         raise ValueError("image is virtual (focus behind the last surface); not supported")
     radius = ref_radius or float(np.linalg.norm(q - chief_p))
@@ -285,7 +298,8 @@ def polar_pupil_samples(aperture_radius: float, n_rings: int, n_arms: int, edge_
 
 def compute_wavefront(system, wavelength_um: float, field_angle_y: float = 0.0,
                       field_angle_x: float = 0.0, n_rings: int = 40, n_arms: int = 96,
-                      ref_radius: float = None, object_distance: float = None) -> Wavefront:
+                      ref_radius: float = None, object_distance: float = None,
+                      image_plane_z: float = None) -> Wavefront:
     """Wave aberration of `system` for a point source at the given field
     angles (radians); see module docstring for the definitions.
 
@@ -297,7 +311,11 @@ def compute_wavefront(system, wavelength_um: float, field_angle_y: float = 0.0,
     The pupil is the first surface's aperture, or -- when
     `system.stop_index` is set -- the aperture stop, in which case rays are
     iteratively aimed through the stop (ray aiming) and the sample
-    coordinates (`entrance_xy`) are positions in the stop plane."""
+    coordinates (`entrance_xy`) are positions in the stop plane.
+
+    image_plane_z: if given, the image point is where the chief ray crosses
+    this plane (a fixed sensor) instead of the paraxial focus of the field,
+    so any focus error appears as defocus in the OPD."""
     direction = field_direction(field_angle_y, field_angle_x)
     samples = polar_pupil_samples(pupil_radius(system), n_rings, n_arms)
     object_point = None
@@ -306,7 +324,7 @@ def compute_wavefront(system, wavelength_um: float, field_angle_y: float = 0.0,
         object_point = np.array([first.decenter[0], first.decenter[1], first.vertex_z]) \
             - object_distance * direction
     return _compute(system, wavelength_um, direction, samples, ref_radius=ref_radius,
-                    object_point=object_point)
+                    object_point=object_point, image_plane_z=image_plane_z)
 
 
 def paraxial_focus_z(system, field_angle: float = 0.0, wavelength_um: float = 0.5876,
