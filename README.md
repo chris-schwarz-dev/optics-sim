@@ -4,6 +4,13 @@ A lens and telescope simulator that joins exact 3D ray tracing with Fourier-opti
 
 ![Traced ray layouts: an f/5 singlet showing chromatic and spherical aberration at the focus, and a folded 200 mm f/5 Newtonian telescope](assets/ray_layout.png)
 
+## Authorship (human vs. LLM)
+
+About 90 % of this project was done by Claude (Claude Code) and about 10 % by me. The ideas come
+from my interest in astrophotography and the optics I learned at university. The goal was an intuitive feel
+for the path of light through telescopes and camera lenses, and for the aberrations I ran into in
+astrophotography and in university courses.
+
 ## Overview
 
 Geometric optics tells you where rays go; wave optics tells you what the image actually looks like. This project does both from the same model. It traces real (non-paraxial) rays through spherical, conic, plane and freeform surfaces, with dispersion from Sellmeier glass data and tilted or decentered elements. It then measures the wavefront error across the exit pupil against a true reference sphere and Fourier-transforms the pupil function to get the point spread function (PSF) and modulation transfer function (MTF). Central obstructions and spider vanes enter as pupil masks.
@@ -108,7 +115,7 @@ cd python
 .venv/Scripts/python -m lensapp
 ```
 
-![Lens simulator](assets/lensapp_layout.png)
+![Lens simulator, Layout tab: ray trace through the 9 mm f/1.7 stand-in design, with lens state, analysis settings and first-order data on the left](assets/lensapp_layout.png)
 
 **The lenses are stand-ins, not the real products.** `data/lenses/` holds three lenses designed in this project to the published specifications of:
 
