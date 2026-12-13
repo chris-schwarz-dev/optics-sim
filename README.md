@@ -169,4 +169,4 @@ Next steps (DESIGN.md section 10): an optical eye model behind the spectacle len
 
 ## License
 
-No license has been chosen yet.
+MIT, see [LICENSE](LICENSE).
