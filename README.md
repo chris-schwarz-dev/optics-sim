@@ -1,6 +1,6 @@
 # optics-sim
 
-A lens and telescope simulator that joins exact 3D ray tracing with Fourier-optics diffraction in one pipeline (ray trace, optical path difference, pupil function, FFT), validated by 67 tests against analytic results and an independent ray tracer.
+A lens and telescope simulator that joins exact 3D ray tracing with Fourier-optics diffraction in one pipeline (ray trace, optical path difference, pupil function, FFT), validated by 100 tests against analytic results and an independent ray tracer.
 
 ![Traced ray layouts: an f/5 singlet showing chromatic and spherical aberration at the focus, and a folded 200 mm f/5 Newtonian telescope](assets/ray_layout.png)
 
@@ -41,7 +41,7 @@ The same pipeline is how professional lens design tools work. Here every stage i
 
 ### Validation
 
-All 67 tests pass (RTX 3050 Ti laptop, g++ 13.2 via MSYS2). The checks behind the numbers above include:
+100 tests pass, 5 skipped without optional tools (RTX 3050 Ti laptop, g++ 13.2 via MSYS2). The checks behind the numbers above include:
 
 | Check | Agreement |
 |---|---|
@@ -89,7 +89,7 @@ Requirements: Python 3.10 or newer. Optional: an NVIDIA GPU with CUDA 12 for the
 cd python
 python -m venv .venv
 .venv/Scripts/pip install -e ".[dev]"      # Linux/macOS: .venv/bin/pip
-.venv/Scripts/python -m pytest -q           # 67 tests
+.venv/Scripts/python -m pytest -q           # 100 tests
 .venv/Scripts/python scripts/layout_demo.py # writes assets/ray_layout.png
 ```
 
